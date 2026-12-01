@@ -1,3 +1,6 @@
+from datetime import date
+import uuid
+from django.db import transaction
 from rest_framework import serializers
 from .models import (
     AvailabilitySlot,
@@ -35,39 +38,75 @@ class SkillSerializer(serializers.ModelSerializer):
         fields = ['id', 'company', 'company_name', 'name', 'description']
 
 
+def _split_name(full_name):
+    parts = (full_name or '').strip().split(None, 1)
+    first = (parts[0] if parts else '')[:20]
+    last = (parts[1] if len(parts) > 1 else '')[:20]
+    return first, last
+
+
+def _request_company(context):
+    request = context.get('request') if context else None
+    if request and getattr(request, 'user', None) and request.user.is_authenticated:
+        prof = request.user.employee_profiles.select_related('company').first()
+        if prof:
+            return prof.company
+    return None
+
+
 class EmployeeProfileSerializer(serializers.ModelSerializer):
-    employee_name = serializers.SerializerMethodField()
-    name = serializers.SerializerMethodField()
-    first_name = serializers.CharField(source='user.first_name', read_only=True)
-    last_name = serializers.CharField(source='user.last_name', read_only=True)
-    email = serializers.EmailField(source='user.email', read_only=True)
+    user = serializers.PrimaryKeyRelatedField(queryset=User.objects.all(), required=False)
+    company = serializers.PrimaryKeyRelatedField(queryset=Company.objects.all(), required=False)
+    name = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    first_name = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=20)
+    last_name = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=20)
+    email = serializers.EmailField(write_only=True, required=False, allow_blank=True, allow_null=True)
+    date_of_birth = serializers.DateField(write_only=True, required=False, allow_null=True)
     department_name = serializers.CharField(source='department.name', read_only=True)
     skills = serializers.PrimaryKeyRelatedField(queryset=Skill.objects.all(), many=True, required=False)
     skills_names = serializers.SerializerMethodField()
 
     class Meta:
         model = EmployeeProfile
-        fields = ['id', 'user', 'employee_name', 'name', 'first_name', 'last_name', 'email',
+        fields = ['id', 'user', 'name', 'first_name', 'last_name', 'email', 'date_of_birth',
                   'company', 'department', 'department_name', 'role', 'position',
-                  'productivity_score', 'pay_rate', 'skills', 'skills_names', 'created_at', 'modified_at']
+                  'productivity_score', 'pay_rate', 'max_weekly_hours', 'skills', 'skills_names',
+                  'created_at', 'modified_at']
         read_only_fields = ['created_at', 'modified_at']
-
-    def get_employee_name(self, obj):
-        return obj.user.get_full_name() or obj.user.email
-
-    def get_name(self, obj):
-        return obj.user.get_full_name() or obj.user.email
 
     def get_skills_names(self, obj):
         return [s.name for s in obj.skills.all()]
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
+        full_name = instance.user.get_full_name() or instance.user.email
+        dob = instance.user.date_of_birth
+        age = None
+        if dob:
+            today = date.today()
+            age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+        ret['user_id'] = instance.user_id
+        ret['first_name'] = instance.user.first_name
+        ret['last_name'] = instance.user.last_name
+        ret['name'] = full_name
+        ret['employee_name'] = full_name
+        ret['email'] = None if instance.user.email.endswith('@shiftwise.local') else instance.user.email
+        ret['date_of_birth'] = dob.isoformat() if dob else None
+        ret['age'] = age
+        ret['is_minor'] = age is not None and age < 18
         if instance.department:
             ret['department'] = {'id': instance.department.id, 'name': instance.department.name}
         ret['extra_departments'] = []
-        ret['is_roster'] = False
-        ret['is_minor'] = False
+        if instance.role in [EmployeeProfile.Role.CEO, EmployeeProfile.Role.MANAGER]:
+            ret['managed_department_ids'] = list(
+                Department.objects.filter(company_id=instance.company_id).values_list('id', flat=True)
+            )
+        else:
+            ret['managed_department_ids'] = []
+        ret['is_roster'] = not instance.user.has_usable_password()
+        ret['employment_type'] = 'full_time'
+        ret['allow_overtime'] = False
+        ret['pending_transfer'] = None
         return ret
 
     def validate(self, attrs):
@@ -76,10 +115,22 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'company': 'Company cannot be changed once assigned. Create a new employee profile instead.'}
                 )
+
         company = attrs.get('company', getattr(self.instance, 'company', None))
         department = attrs.get('department', getattr(self.instance, 'department', None))
+        if not company and not self.instance:
+            if department:
+                company = department.company
+            else:
+                company = _request_company(self.context)
+            if company:
+                attrs['company'] = company
+            else:
+                raise serializers.ValidationError({'company': 'Company is required.'})
+
         if company and department and department.company_id != company.pk:
             raise serializers.ValidationError({'department': 'Department does not belong to this company.'})
+
         skills = attrs.get('skills')
         if company and skills:
             invalid_skills = [s for s in skills if s.company_id != company.pk]
@@ -87,10 +138,99 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'skills': 'All assigned skills must belong to the employee company.'}
                 )
+
+        if not self.instance and not attrs.get('user'):
+            first = (attrs.get('first_name') or '').strip()
+            full = (attrs.get('name') or '').strip()
+            if not first and not full:
+                raise serializers.ValidationError({'name': 'Employee name or user is required.'})
+            raw_email = (attrs.get('email') or '').strip()
+            if raw_email:
+                existing_user = User.objects.filter(email__iexact=raw_email).first()
+                if existing_user and EmployeeProfile.objects.filter(user=existing_user, company=company).exists():
+                    raise serializers.ValidationError({'email': 'An employee with this email already exists in this company.'})
+        elif self.instance and 'email' in attrs:
+            raw_email = (attrs.get('email') or '').strip()
+            if raw_email and User.objects.filter(email__iexact=raw_email).exclude(pk=self.instance.user_id).exists():
+                raise serializers.ValidationError({'email': 'A user with this email already exists.'})
+
         return attrs
+
+    def create(self, validated_data):
+        name = validated_data.pop('name', '')
+        first_name = validated_data.pop('first_name', '').strip()
+        last_name = validated_data.pop('last_name', '').strip()
+        email = (validated_data.pop('email', None) or '').strip()
+        dob = validated_data.pop('date_of_birth', None) or date(1990, 1, 1)
+        skills = validated_data.pop('skills', None)
+        user = validated_data.get('user')
+
+        with transaction.atomic():
+            if not user:
+                if not first_name and name:
+                    first_name, parsed_last = _split_name(name)
+                    if not last_name:
+                        last_name = parsed_last
+                first_name = (first_name or 'Employee')[:20]
+                last_name = last_name[:20]
+
+                if email:
+                    user = User.objects.filter(email__iexact=email).first()
+                if not user:
+                    final_email = email or f'roster.{uuid.uuid4().hex[:12]}@shiftwise.local'
+                    base_username = (final_email.split('@')[0] if email else f'{first_name}.{last_name}'.strip('.').lower()) or 'employee'
+                    base_username = ''.join(ch for ch in base_username if ch.isalnum() or ch in '._-')[:22] or 'emp'
+                    username = f'{base_username}_{uuid.uuid4().hex[:6]}'[:30]
+                    user = User(
+                        username=username,
+                        email=final_email,
+                        first_name=first_name,
+                        last_name=last_name,
+                        date_of_birth=dob,
+                    )
+                    user.set_unusable_password()
+                    user.save()
+                validated_data['user'] = user
+
+            profile = EmployeeProfile.objects.create(**validated_data)
+            if skills is not None:
+                profile.skills.set(skills)
+            return profile
+
+    def update(self, instance, validated_data):
+        name = validated_data.pop('name', None)
+        first_name = validated_data.pop('first_name', None)
+        last_name = validated_data.pop('last_name', None)
+        email = validated_data.pop('email', None)
+        dob = validated_data.pop('date_of_birth', None)
+
+        user_changed = False
+        if name is not None and first_name is None and last_name is None:
+            parsed_first, parsed_last = _split_name(name)
+            if parsed_first:
+                instance.user.first_name = parsed_first
+                instance.user.last_name = parsed_last
+                user_changed = True
+        if first_name is not None:
+            instance.user.first_name = first_name.strip()[:20] or instance.user.first_name
+            user_changed = True
+        if last_name is not None:
+            instance.user.last_name = last_name.strip()[:20]
+            user_changed = True
+        if email is not None and email.strip():
+            instance.user.email = email.strip()
+            user_changed = True
+        if dob is not None:
+            instance.user.date_of_birth = dob
+            user_changed = True
+        if user_changed:
+            instance.user.save()
+
+        return super().update(instance, validated_data)
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
+    company = serializers.PrimaryKeyRelatedField(queryset=Company.objects.all(), required=False)
     employee_count = serializers.SerializerMethodField()
     managers = serializers.SerializerMethodField()
 
@@ -98,6 +238,15 @@ class DepartmentSerializer(serializers.ModelSerializer):
         model = Department
         fields = ['id', 'company', 'name', 'employee_count', 'managers', 'created_at', 'modified_at']
         read_only_fields = ['created_at', 'modified_at']
+
+    def validate(self, attrs):
+        if not self.instance and not attrs.get('company'):
+            company = _request_company(self.context)
+            if company:
+                attrs['company'] = company
+            else:
+                raise serializers.ValidationError({'company': 'Company is required.'})
+        return attrs
 
     def get_employee_count(self, obj):
         return obj.employees.count()
@@ -110,25 +259,48 @@ class DepartmentSerializer(serializers.ModelSerializer):
 
 
 class TaskSerializer(serializers.ModelSerializer):
+    company = serializers.PrimaryKeyRelatedField(queryset=Company.objects.all(), required=False)
     skills_names = serializers.SerializerMethodField()
-    department_name = serializers.CharField(source='department.name', read_only=True)
-    project_name = serializers.CharField(source='project.name', read_only=True)
+    department_name = serializers.CharField(source='department.name', read_only=True, allow_null=True)
+    project_name = serializers.CharField(source='project.name', read_only=True, allow_null=True)
     preferred_day_name = serializers.CharField(source='get_preferred_day_display', read_only=True)
+    employee_name = serializers.SerializerMethodField()
+    assigned_to_me = serializers.SerializerMethodField()
 
     class Meta:
         model = Task
         fields = [
-            'id', 'company', 'name', 'description', 'priority', 'preferred_window',
-            'preferred_day', 'preferred_day_name',
+            'id', 'company', 'name', 'description', 'priority', 'status', 'due_date',
+            'preferred_window', 'preferred_day', 'preferred_day_name',
             'is_recurring', 'required_people', 'duration_hours', 'skills', 'skills_names',
-            'project', 'project_name', 'department', 'department_name', 'employee'
+            'project', 'project_name', 'department', 'department_name',
+            'employee', 'employee_name', 'assigned_to_me'
         ]
 
     def get_skills_names(self, obj):
         return [s.name for s in obj.skills.all()]
 
+    def get_employee_name(self, obj):
+        if not obj.employee:
+            return None
+        return obj.employee.user.get_full_name() or obj.employee.user.email
+
+    def get_assigned_to_me(self, obj):
+        request = self.context.get('request') if self.context else None
+        if not request or not getattr(request, 'user', None) or not request.user.is_authenticated:
+            return False
+        return bool(obj.employee and obj.employee.user_id == request.user.pk)
+
     def validate(self, attrs):
         company = attrs.get('company', getattr(self.instance, 'company', None))
+        if not company and not self.instance:
+            dept = attrs.get('department')
+            proj = attrs.get('project')
+            company = (dept.company if dept else None) or (proj.company if proj else None) or _request_company(self.context)
+            if company:
+                attrs['company'] = company
+            else:
+                raise serializers.ValidationError({'company': 'Company is required.'})
         skills = attrs.get('skills')
         if company and skills:
             invalid_skills = [s for s in skills if s.company_id != company.pk]
@@ -141,13 +313,14 @@ class TaskSerializer(serializers.ModelSerializer):
 
 class ScheduleSerializer(serializers.ModelSerializer):
     employee_name = serializers.SerializerMethodField()
+    department_name = serializers.SerializerMethodField()
     task_required_people = serializers.SerializerMethodField()
     company = serializers.PrimaryKeyRelatedField(queryset=Company.objects.all(), required=False, allow_null=True)
     department = serializers.PrimaryKeyRelatedField(queryset=Department.objects.all(), required=False, allow_null=True)
 
     class Meta:
         model = Schedule
-        fields = ['id', 'company', 'department', 'task', 'task_name', 'employee', 'employee_name', 'shift_date', 'start_time',
+        fields = ['id', 'company', 'department', 'department_name', 'task', 'task_name', 'employee', 'employee_name', 'shift_date', 'start_time',
                   'end_time', 'status', 'notes', 'task_required_people', 'created_at', 'modified_at']
         read_only_fields = ['created_at', 'modified_at']
         extra_kwargs = {
@@ -158,6 +331,15 @@ class ScheduleSerializer(serializers.ModelSerializer):
         if not obj.employee:
             return None
         return obj.employee.user.get_full_name() or obj.employee.user.email
+
+    def get_department_name(self, obj):
+        if obj.department:
+            return obj.department.name
+        if obj.employee and obj.employee.department:
+            return obj.employee.department.name
+        if obj.task and obj.task.department:
+            return obj.task.department.name
+        return None
 
     def get_task_required_people(self, obj):
         if obj.task:
@@ -346,11 +528,32 @@ class TimeOffRequestSerializer(serializers.ModelSerializer):
 
 
 class ProjectSerializer(serializers.ModelSerializer):
+    department_name = serializers.CharField(source='department.name', read_only=True, allow_null=True)
+    can_edit = serializers.SerializerMethodField()
+    tasks = TaskSerializer(many=True, read_only=True)
+    task_counts = serializers.SerializerMethodField()
+
     class Meta:
         model = Project
-        fields = ['id', 'company', 'department', 'name', 'description', 'priority', 'is_active',
-                  'created_at', 'modified_at']
+        fields = ['id', 'company', 'department', 'department_name', 'name', 'description', 'priority',
+                  'is_active', 'can_edit', 'tasks', 'task_counts', 'created_at', 'modified_at']
         read_only_fields = ['created_at', 'modified_at']
+
+    def get_can_edit(self, obj):
+        request = self.context.get('request') if self.context else None
+        if not request or not getattr(request, 'user', None) or not request.user.is_authenticated:
+            return False
+        prof = request.user.employee_profiles.filter(company_id=obj.company_id).first()
+        if not prof:
+            return False
+        return prof.role in [EmployeeProfile.Role.CEO, EmployeeProfile.Role.MANAGER]
+
+    def get_task_counts(self, obj):
+        all_tasks = list(obj.tasks.all())
+        return {
+            'total': len(all_tasks),
+            'done': sum(1 for t in all_tasks if t.status == Task.Status.DONE),
+        }
 
     def validate_name(self, value):
         if not value.strip():

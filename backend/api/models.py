@@ -242,6 +242,11 @@ Skills = Skill
 
 
 class Task(models.Model):
+    class Status(models.TextChoices):
+        TODO = 'todo', 'To Do'
+        IN_PROGRESS = 'in_progress', 'In Progress'
+        DONE = 'done', 'Done'
+
     class PreferredWindow(models.TextChoices):
         FLEXIBLE = 'flexible', 'Flexible'
         BEGINNING_OF_DAY = 'beginning_of_day', 'Beginning of Day'
@@ -262,6 +267,8 @@ class Task(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
     priority = models.CharField(max_length=10, choices=Project.Priority.choices, default=Project.Priority.MEDIUM)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.TODO)
+    due_date = models.DateField(null=True, blank=True)
     preferred_window = models.CharField(max_length=20, choices=PreferredWindow.choices,
                                          default=PreferredWindow.FLEXIBLE)
     preferred_day = models.SmallIntegerField(choices=Day.choices, null=True, blank=True, default=None)

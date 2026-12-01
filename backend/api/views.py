@@ -142,7 +142,7 @@ class ScheduleViewSet(viewsets.ModelViewSet):
         return value
 
     def get_queryset(self):
-        qs = Schedule.objects.select_related('employee__user', 'task__department')
+        qs = Schedule.objects.select_related('department', 'employee__user', 'employee__department', 'task__department')
         params = self.request.query_params
         if 'employee' in params:
             qs = qs.filter(employee_id=self._int(params, 'employee'))
@@ -573,12 +573,14 @@ class ScheduleViewSet(viewsets.ModelViewSet):
 class CompatibilityScoreViewSet(viewsets.ModelViewSet):
     """
     CRUD for pairwise compatibility ratings.
-    Optional list filter: ?employee=<id> returns every rating that involves that employee (either side).
+    Optional list filters: ?company=<id> ?employee=<id> (returns every rating that involves that employee on either side).
     """
     serializer_class = CompatibilityScoreSerializer
 
     def get_queryset(self):
         qs = CompatibilityScore.objects.select_related('employee_a__user', 'employee_b__user')
+        if 'company' in self.request.query_params:
+            qs = qs.filter(employee_a__company_id=int_param(self.request.query_params, 'company'))
         if 'employee' in self.request.query_params:
             try:
                 employee_id = int(self.request.query_params['employee'])
@@ -653,7 +655,7 @@ class AvailabilitySlotViewSet(viewsets.ModelViewSet):
 class TimeOffRequestViewSet(viewsets.ModelViewSet):
     """
     CRUD for time-off requests. New requests are always "pending"; approve or deny with a PATCH on status.
-    Optional list filters: ?employee=<id> ?department=<id> ?status=pending|approved|denied
+    Optional list filters: ?company=<id> ?employee=<id> ?department=<id> ?status=pending|approved|denied
                            ?date_from=YYYY-MM-DD ?date_to=YYYY-MM-DD  (requests that overlap that window)
     """
     serializer_class = TimeOffRequestSerializer
@@ -661,6 +663,8 @@ class TimeOffRequestViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = TimeOffRequest.objects.select_related('employee__user')
         params = self.request.query_params
+        if 'company' in params:
+            qs = qs.filter(employee__company_id=int_param(params, 'company'))
         if 'employee' in params:
             qs = qs.filter(employee_id=int_param(params, 'employee'))
         if 'department' in params:
@@ -682,7 +686,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer
 
     def get_queryset(self):
-        qs = Project.objects.all()
+        qs = Project.objects.select_related('company', 'department').prefetch_related('tasks__employee__user', 'tasks__skills')
         params = self.request.query_params
         if 'company' in params:
             qs = qs.filter(company_id=int_param(params, 'company'))
@@ -694,21 +698,40 @@ class ProjectViewSet(viewsets.ModelViewSet):
             qs = qs.filter(is_active=bool_param(params, 'is_active'))
         return qs
 
+    @action(detail=False, methods=['get'], url_path='people')
+    def people(self, request):
+        qs = EmployeeProfile.objects.select_related('user').order_by('user__first_name', 'user__last_name', 'id')
+        params = request.query_params
+        if 'company' in params:
+            qs = qs.filter(company_id=int_param(params, 'company'))
+        elif request.user and request.user.is_authenticated:
+            prof = request.user.employee_profiles.first()
+            if prof:
+                qs = qs.filter(company_id=prof.company_id)
+        if 'department' in params and params['department']:
+            qs = qs.filter(department_id=int_param(params, 'department'))
+        return Response([
+            {'id': e.id, 'name': e.user.get_full_name() or e.user.email}
+            for e in qs
+        ])
+
 
 class TaskViewSet(viewsets.ModelViewSet):
     """
     CRUD for tasks.
-    Optional list filters: ?company=<id> ?department=<id>
+    Optional list filters: ?company=<id> ?department=<id> ?project=<id>
     """
     serializer_class = TaskSerializer
 
     def get_queryset(self):
-        qs = Task.objects.select_related('company', 'department', 'project').prefetch_related('skills')
+        qs = Task.objects.select_related('company', 'department', 'project', 'employee__user').prefetch_related('skills')
         params = self.request.query_params
         if 'company' in params:
             qs = qs.filter(company_id=int_param(params, 'company'))
         if 'department' in params:
             qs = qs.filter(department_id=int_param(params, 'department'))
+        if 'project' in params:
+            qs = qs.filter(project_id=int_param(params, 'project'))
         return qs
 
 
@@ -760,7 +783,7 @@ class EmployeeProfileViewSet(viewsets.ModelViewSet):
     serializer_class = EmployeeProfileSerializer
 
     def get_queryset(self):
-        qs = EmployeeProfile.objects.select_related('user', 'company', 'department')
+        qs = EmployeeProfile.objects.select_related('user', 'company', 'department').prefetch_related('skills')
         params = self.request.query_params
         if 'company' in params:
             qs = qs.filter(company_id=int_param(params, 'company'))

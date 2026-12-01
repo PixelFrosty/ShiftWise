@@ -161,7 +161,11 @@ export class CompatibilityComponent implements OnInit {
 
     this.api.employees().subscribe({
       next: emps => this.employees.set(emps),
-      error: () => {}
+      error: err => {
+        if (!this.errorMessage()) {
+          this.errorMessage.set(errorText(err, 'Failed to load employees.'));
+        }
+      }
     });
   }
 
@@ -209,9 +213,11 @@ export class CompatibilityComponent implements OnInit {
     this.isSaving = true;
     this.errorMessage.set('');
 
-    this.api.savePairwiseScore(this.selectedEmpA, this.selectedEmpB, this.scoreValue).subscribe({
+    this.api.savePairwiseScore(this.selectedEmpA, this.selectedEmpB, this.scoreValue, this.editingPairId).subscribe({
       next: () => {
         this.isSaving = false;
+        this.isEditing = false;
+        this.editingPairId = null;
         this.showForm.set(false);
         this.loadData();
       },

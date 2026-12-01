@@ -2071,6 +2071,154 @@ class SchedulePublicationApiTests(ScheduleApiBase):
         self.assertFalse(check_res2.data['published'])
 
 
+@FAST_HASHER
+class EmployeeDirectoryApiTests(APITestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Directory Co')
+        self.dept_ops = Department.objects.create(company=self.company, name='Operations')
+        self.dept_eng = Department.objects.create(company=self.company, name='Engineering')
+        self.manager = make_employee('mgr@dir.com', department=self.dept_ops, first='Carol', last='Manager')
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save()
+        self.client.force_authenticate(self.manager.user)
+        self.list_url = reverse('employee-list')
+
+    def test_create_roster_employee_from_name(self):
+        res = self.client.post(self.list_url, {
+            'name': 'Jane Doe',
+            'position': 'Shift Lead',
+            'department': self.dept_eng.pk,
+            'role': 'employee',
+            'productivity_score': 8.5,
+            'pay_rate': 32.5,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['name'], 'Jane Doe')
+        self.assertEqual(res.data['department'], {'id': self.dept_eng.pk, 'name': 'Engineering'})
+        self.assertIsNone(res.data['email'])
+        self.assertTrue(res.data['is_roster'])
+
+    def test_create_and_update_employee_with_email(self):
+        res = self.client.post(self.list_url, {
+            'name': 'Alex Smith',
+            'email': 'alex@dir.com',
+            'position': 'Developer',
+            'department': self.dept_eng.pk,
+            'role': 'employee',
+            'productivity_score': 9.0,
+            'pay_rate': 45.0,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['email'], 'alex@dir.com')
+        emp_id = res.data['id']
+
+        patch_res = self.client.patch(reverse('employee-detail', args=[emp_id]), {
+            'name': 'Alexandra Smith',
+            'position': 'Tech Lead',
+            'department': self.dept_ops.pk,
+            'role': 'manager',
+            'pay_rate': 52.0,
+        }, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['name'], 'Alexandra Smith')
+        self.assertEqual(patch_res.data['position'], 'Tech Lead')
+        self.assertEqual(patch_res.data['department']['id'], self.dept_ops.pk)
+        self.assertEqual(patch_res.data['role'], 'manager')
+
+        del_res = self.client.delete(reverse('employee-detail', args=[emp_id]))
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(EmployeeProfile.objects.filter(pk=emp_id).exists())
+
+
+@FAST_HASHER
+class ProjectTasksApiTests(APITestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Proj Co')
+        self.dept = Department.objects.create(company=self.company, name='Operations')
+        self.manager = make_employee('pmgr@proj.com', department=self.dept, first='Pat', last='Manager')
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save()
+        self.worker = make_employee('pemp@proj.com', department=self.dept, first='Sam', last='Worker')
+        self.client.force_authenticate(self.manager.user)
+
+    def test_project_tasks_and_people(self):
+        proj_res = self.client.post(reverse('project-list'), {
+            'company': self.company.pk,
+            'department': self.dept.pk,
+            'name': 'Store Refresh',
+            'priority': 'high',
+        }, format='json')
+        self.assertEqual(proj_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(proj_res.data['department_name'], 'Operations')
+        self.assertTrue(proj_res.data['can_edit'])
+        proj_id = proj_res.data['id']
+
+        people_res = self.client.get(reverse('project-people'), {'department': self.dept.pk})
+        self.assertEqual(people_res.status_code, status.HTTP_200_OK)
+        self.assertEqual({p['id'] for p in people_res.data}, {self.manager.pk, self.worker.pk})
+
+        task_res = self.client.post(reverse('task-list'), {
+            'project': proj_id,
+            'department': self.dept.pk,
+            'name': 'Order signage',
+            'due_date': '2026-12-10',
+            'status': 'in_progress',
+            'priority': 'high',
+            'employee': self.worker.pk,
+        }, format='json')
+        self.assertEqual(task_res.status_code, status.HTTP_201_CREATED)
+        task_id = task_res.data['id']
+        self.assertEqual(task_res.data['employee_name'], 'Sam Worker')
+        self.assertEqual(task_res.data['project_name'], 'Store Refresh')
+
+        # Employee sees assigned_to_me=True on the project's task and can update status
+        self.client.force_authenticate(self.worker.user)
+        list_res = self.client.get(reverse('project-list'), {'company': self.company.pk})
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(list_res.data[0]['can_edit'])
+        task_data = list_res.data[0]['tasks'][0]
+        self.assertTrue(task_data['assigned_to_me'])
+
+        done_res = self.client.patch(reverse('task-detail', args=[task_id]), {'status': 'done'}, format='json')
+        self.assertEqual(done_res.status_code, status.HTTP_200_OK)
+
+        proj_after = self.client.get(reverse('project-detail', args=[proj_id]))
+        self.assertEqual(proj_after.data['task_counts'], {'total': 1, 'done': 1})
+
+    def test_task_status_and_due_date_persist(self):
+        res = self.client.post(reverse('task-list'), {
+            'name': 'Audit Inventory',
+            'priority': 'high',
+            'status': 'in_progress',
+            'due_date': '2026-12-15',
+            'department': self.dept.pk,
+            'employee': self.worker.pk,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['status'], 'in_progress')
+        self.assertEqual(res.data['due_date'], '2026-12-15')
+        self.assertEqual(res.data['employee_name'], 'Sam Worker')
+
+        patch_res = self.client.patch(reverse('task-detail', args=[res.data['id']]), {'status': 'done'}, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['status'], 'done')
+
+    def test_department_infers_company(self):
+        res = self.client.post(reverse('department-list'), {'name': 'Marketing'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['company'], self.company.pk)
+
+    def test_compatibility_company_filter(self):
+        other_emp1 = make_employee('o1@other.com')
+        other_emp2 = make_employee('o2@other.com', department=other_emp1.department)
+        c1 = CompatibilityScore.objects.create(employee_a=self.manager, employee_b=self.worker, score='8.0')
+        CompatibilityScore.objects.create(employee_a=other_emp1, employee_b=other_emp2, score='6.0')
+        res = self.client.get(reverse('compatibility-list'), {'company': self.company.pk})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual([r['id'] for r in res.data], [c1.pk])
+
+
+
 
 
 

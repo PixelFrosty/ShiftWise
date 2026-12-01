@@ -1,6 +1,6 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService, Department, Employee, TaskItem, TaskStatus } from '../../core/api.service';
+import { ApiService, Department, Employee, Project, TaskItem, TaskStatus } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { errorText } from '../../core/models';
 
@@ -125,7 +125,17 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
               </select>
             </div>
 
-            <div class="sm:col-span-2">
+            <div>
+              <label for="taskProject" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Project (optional)</label>
+              <select id="taskProject" name="taskProject" [(ngModel)]="newProjectId" class="form-select">
+                <option [ngValue]="null">No project</option>
+                @for (proj of projects(); track proj.id) {
+                  <option [ngValue]="proj.id">{{ proj.name }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="sm:col-span-2 lg:col-span-1">
               <label for="taskDesc" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Description (optional)</label>
               <input
                 id="taskDesc"
@@ -228,6 +238,11 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
                       {{ task.department_name }}
                     </span>
                   }
+                  @if (task.project_name) {
+                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-brand-50 text-brand-700">
+                      {{ task.project_name }}
+                    </span>
+                  }
                 </div>
 
                 @if (task.description) {
@@ -305,6 +320,7 @@ export class TasksComponent implements OnInit {
   tasks = signal<TaskItem[]>([]);
   employees = signal<Employee[]>([]);
   departments = signal<Department[]>([]);
+  projects = signal<Project[]>([]);
   loaded = signal(false);
   error = signal('');
   formOpen = signal(false);
@@ -322,6 +338,7 @@ export class TasksComponent implements OnInit {
   newDueDate = '';
   newEmployeeId: number | null = null;
   newDepartmentId: number | null = null;
+  newProjectId: number | null = null;
 
   private employeeNameMap = computed(() => new Map(this.employees().map(e => [e.id, e.name])));
 
@@ -368,6 +385,10 @@ export class TasksComponent implements OnInit {
       next: list => this.departments.set(list),
       error: () => {}
     });
+    this.api.projects().subscribe({
+      next: list => this.projects.set(list),
+      error: () => {}
+    });
   }
 
   loadTasks(): void {
@@ -412,6 +433,7 @@ export class TasksComponent implements OnInit {
     this.newDueDate = '';
     this.newEmployeeId = null;
     this.newDepartmentId = this.auth.me()?.profile?.department?.id ?? null;
+    this.newProjectId = null;
     this.formOpen.set(true);
   }
 
@@ -429,14 +451,14 @@ export class TasksComponent implements OnInit {
     this.isSaving.set(true);
     this.error.set('');
 
-    const companyId = this.auth.me()?.profile?.company?.id ?? 1;
+    const companyId = this.auth.me()?.profile?.company?.id;
     const empName = this.newEmployeeId ? (this.employeeNameMap().get(this.newEmployeeId) ?? null) : null;
     const deptName = this.newDepartmentId
       ? (this.departments().find(d => d.id === this.newDepartmentId)?.name ?? null)
       : null;
 
     this.api.createTask({
-      company: companyId,
+      ...(companyId !== undefined ? { company: companyId } : {}),
       name: this.newName.trim(),
       description: this.newDescription.trim(),
       priority: this.newPriority,
@@ -445,7 +467,8 @@ export class TasksComponent implements OnInit {
       employee: this.newEmployeeId,
       employee_name: empName,
       department: this.newDepartmentId,
-      department_name: deptName
+      department_name: deptName,
+      project: this.newProjectId
     }).subscribe({
       next: created => {
         this.isSaving.set(false);

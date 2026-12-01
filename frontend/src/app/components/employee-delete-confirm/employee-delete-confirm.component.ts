@@ -1,5 +1,7 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, inject } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ApiService } from '../../core/api.service';
+import { errorText } from '../../core/models';
 
 export interface EmployeeSummary {
   id: number;
@@ -16,42 +18,55 @@ export interface EmployeeSummary {
   styleUrl: './employee-delete-confirm.component.scss'
 })
 export class EmployeeDeleteConfirmComponent implements OnInit {
+  private api = inject(ApiService);
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+
   employee: EmployeeSummary | null = null;
   isDeleting = false;
-
-  // Placeholder employee lookup — replace with HttpClient call when API is ready
-  private readonly placeholderEmployees: EmployeeSummary[] = [
-    { id: 1, name: 'Alice Johnson',   position: 'Senior Developer',   department: 'Engineering' },
-    { id: 2, name: 'Bob Martinez',    position: 'Marketing Lead',     department: 'Marketing' },
-    { id: 3, name: 'Carol Williams',  position: 'Operations Manager', department: 'Operations' },
-    { id: 4, name: 'David Chen',      position: 'Junior Developer',   department: 'Engineering' },
-    { id: 5, name: 'Eva Thompson',    position: 'HR Coordinator',     department: 'Human Resources' },
-    { id: 6, name: 'Frank Lee',       position: 'CEO',                department: 'Engineering' },
-    { id: 7, name: 'Grace Kim',       position: 'Content Strategist', department: 'Marketing' },
-    { id: 8, name: 'Henry Patel',     position: 'DevOps Engineer',    department: 'Engineering' }
-  ];
-
-  constructor(private route: ActivatedRoute, private router: Router) {}
+  errorMessage = '';
 
   ngOnInit(): void {
     const id = Number(this.route.snapshot.paramMap.get('id'));
-    this.employee = this.placeholderEmployees.find(e => e.id === id) ?? null;
-
-    if (!this.employee) {
-      // Employee not found — redirect back to directory
+    if (!id) {
       this.router.navigate(['/employees']);
+      return;
     }
+
+    this.api.employees().subscribe({
+      next: list => {
+        const match = list.find(e => e.id === id);
+        if (!match) {
+          this.router.navigate(['/employees']);
+          return;
+        }
+        this.employee = {
+          id: match.id,
+          name: match.name,
+          position: match.position,
+          department: match.department?.name || 'General'
+        };
+      },
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to load employee.');
+      }
+    });
   }
 
   onConfirmDelete(): void {
-    if (!this.employee) return;
+    if (!this.employee || this.isDeleting) return;
     this.isDeleting = true;
+    this.errorMessage = '';
 
-    // TODO: Replace with HttpClient.delete() call to the backend API
-    // For now, simulate a brief delay then navigate back
-    setTimeout(() => {
-      this.isDeleting = false;
-      this.router.navigate(['/employees']);
-    }, 500);
+    this.api.removeEmployee(this.employee.id).subscribe({
+      next: () => {
+        this.isDeleting = false;
+        this.router.navigate(['/employees']);
+      },
+      error: err => {
+        this.isDeleting = false;
+        this.errorMessage = errorText(err, 'Failed to delete employee.');
+      }
+    });
   }
 }

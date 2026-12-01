@@ -19,6 +19,12 @@
     </div>
   </div>
 
+  @if (errorMessage) {
+    <div class="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-sm font-medium">
+      {{ errorMessage }}
+    </div>
+  }
+
   <!-- Search & Filter Bar -->
   <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
     <form (ngSubmit)="$event.preventDefault()" class="flex flex-col sm:flex-row gap-3">
@@ -70,7 +76,7 @@
               <!-- Employee Name & Position -->
               <td class="px-6 py-4">
                 <div class="font-semibold text-slate-900">{{ emp.name }}</div>
-                <div class="text-xs text-slate-500">{{ emp.position }}</div>
+                <div class="text-xs text-slate-500">{{ emp.position }}@if (emp.email) { · {{ emp.email }} }</div>
               </td>
 
               <!-- Department Badge -->
@@ -129,7 +135,11 @@
           } @empty {
             <tr>
               <td colspan="6" class="px-6 py-8 text-center text-slate-500">
-                No employees found matching the criteria. Click "+ Add Employee" above.
+                @if (isLoading) {
+                  Loading employees…
+                } @else {
+                  No employees found matching the criteria. Click "+ Add Employee" above.
+                }
               </td>
             </tr>
           }
@@ -162,16 +172,32 @@
         </div>
 
         <form (ngSubmit)="saveNewEmployee()" class="space-y-4">
-          <!-- Full Name -->
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Full Name *</label>
-            <input
-              type="text"
-              [(ngModel)]="newEmployee.name"
-              name="addName"
-              placeholder="e.g. Jane Doe"
-              required
-              class="form-input" />
+          @if (errorMessage) {
+            <div class="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-medium">
+              {{ errorMessage }}
+            </div>
+          }
+          <!-- Full Name & Email -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Full Name *</label>
+              <input
+                type="text"
+                [(ngModel)]="newEmployee.name"
+                name="addName"
+                placeholder="e.g. Jane Doe"
+                required
+                class="form-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Email (optional)</label>
+              <input
+                type="email"
+                [(ngModel)]="newEmployee.email"
+                name="addEmail"
+                placeholder="e.g. jane@company.com"
+                class="form-input" />
+            </div>
           </div>
 
           <!-- Position & Department -->
@@ -289,15 +315,31 @@
         </div>
 
         <form (ngSubmit)="saveEdit()" class="space-y-4">
-          <!-- Full Name -->
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Full Name</label>
-            <input
-              type="text"
-              [(ngModel)]="editingEmployee.name"
-              name="editName"
-              required
-              class="form-input" />
+          @if (errorMessage) {
+            <div class="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-medium">
+              {{ errorMessage }}
+            </div>
+          }
+          <!-- Full Name & Email -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Full Name</label>
+              <input
+                type="text"
+                [(ngModel)]="editingEmployee.name"
+                name="editName"
+                required
+                class="form-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Email (optional)</label>
+              <input
+                type="email"
+                [(ngModel)]="editingEmployee.email"
+                name="editEmail"
+                placeholder="e.g. jane@company.com"
+                class="form-input" />
+            </div>
           </div>
 
           <!-- Position & Department -->

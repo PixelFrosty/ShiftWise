@@ -1,7 +1,8 @@
 import { Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { ApiService, Shift } from '../../core/api.service';
+import { ApiService, Employee as ApiEmployee, Shift } from '../../core/api.service';
+import { errorText } from '../../core/models';
 
 export interface Department {
   id: number;
@@ -11,6 +12,7 @@ export interface Department {
 export interface Employee {
   id: number;
   name: string;
+  email: string | null;
   position: string;
   department: Department;
   role: 'ceo' | 'manager' | 'employee';
@@ -21,6 +23,7 @@ export interface Employee {
 export interface EditEmployeeForm {
   id: number;
   name: string;
+  email: string;
   position: string;
   departmentId: number;
   role: 'ceo' | 'manager' | 'employee';
@@ -30,6 +33,7 @@ export interface EditEmployeeForm {
 
 export interface AddEmployeeForm {
   name: string;
+  email: string;
   position: string;
   departmentId: number;
   role: 'ceo' | 'manager' | 'employee';
@@ -54,6 +58,9 @@ export class EmployeeDirectoryComponent implements OnInit {
   searchQuery = '';
   selectedDeptId = '';
 
+  isLoading = true;
+  errorMessage = '';
+
   // Delete modal state
   employeeToDelete: Employee | null = null;
   isDeleting = false;
@@ -62,58 +69,66 @@ export class EmployeeDirectoryComponent implements OnInit {
   editingEmployee: EditEmployeeForm | null = null;
   isSavingEdit = false;
 
+  departments: Department[] = [];
+  employees: Employee[] = [];
+
   // Add modal state
   isAddModalOpen = false;
   isAdding = false;
   newEmployee: AddEmployeeForm = this.getInitialAddForm();
 
-  // Placeholder departments — replace with HttpClient call when API is ready
-  departments: Department[] = [
-    { id: 1, name: 'Engineering' },
-    { id: 2, name: 'Marketing' },
-    { id: 3, name: 'Operations' },
-    { id: 4, name: 'Human Resources' }
-  ];
-
-  // Placeholder employees — replace with HttpClient call when API is ready
-  employees: Employee[] = [
-    { id: 1, name: 'Alice Johnson',   position: 'Senior Developer',    department: { id: 1, name: 'Engineering' },      role: 'employee', productivityScore: 8.5,  payRate: 55.00 },
-    { id: 2, name: 'Bob Martinez',    position: 'Marketing Lead',      department: { id: 2, name: 'Marketing' },        role: 'manager',  productivityScore: 7.2,  payRate: 48.00 },
-    { id: 3, name: 'Carol Williams',  position: 'Operations Manager',  department: { id: 3, name: 'Operations' },       role: 'manager',  productivityScore: 9.0,  payRate: 62.00 },
-    { id: 4, name: 'David Chen',      position: 'Junior Developer',    department: { id: 1, name: 'Engineering' },      role: 'employee', productivityScore: 6.0,  payRate: 35.00 },
-    { id: 5, name: 'Eva Thompson',    position: 'HR Coordinator',      department: { id: 4, name: 'Human Resources' },  role: 'employee', productivityScore: 7.8,  payRate: 42.00 },
-    { id: 6, name: 'Frank Lee',       position: 'CEO',                 department: { id: 1, name: 'Engineering' },      role: 'ceo',      productivityScore: null, payRate: null },
-    { id: 7, name: 'Grace Kim',       position: 'Content Strategist',  department: { id: 2, name: 'Marketing' },        role: 'employee', productivityScore: 8.0,  payRate: 40.00 },
-    { id: 8, name: 'Henry Patel',     position: 'DevOps Engineer',     department: { id: 1, name: 'Engineering' },      role: 'employee', productivityScore: 9.3,  payRate: 58.00 }
-  ];
-
   ngOnInit(): void {
-    this.api.departments().subscribe(list => {
-      if (list && list.length) {
-        this.departments = list.map(d => ({ id: d.id, name: d.name }));
+    this.api.departments().subscribe({
+      next: list => {
+        this.departments = (list || []).map(d => ({ id: d.id, name: d.name }));
+        if (!this.newEmployee.departmentId && this.departments.length) {
+          this.newEmployee.departmentId = this.departments[0].id;
+        }
+      },
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to load departments.');
       }
     });
 
-    this.api.employees().subscribe(list => {
-      if (list && list.length) {
-        this.employees = list.map(e => ({
-          id: e.id,
-          name: e.name,
-          position: e.position,
-          department: { id: e.department.id, name: e.department.name },
-          role: (e.role as 'ceo' | 'manager' | 'employee') || 'employee',
-          productivityScore: e.productivity_score,
-          payRate: e.pay_rate
-        }));
+    this.loadEmployees();
+  }
+
+  private loadEmployees(): void {
+    this.isLoading = true;
+    this.api.employees().subscribe({
+      next: list => {
+        this.employees = (list || []).map(e => this.toUiEmployee(e));
+        this.isLoading = false;
+      },
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to load employees.');
+        this.isLoading = false;
       }
     });
+  }
+
+  private toUiEmployee(e: ApiEmployee): Employee {
+    const dept = e.department && typeof e.department === 'object'
+      ? { id: e.department.id, name: e.department.name }
+      : { id: Number(e.department || 0), name: 'General' };
+    return {
+      id: e.id,
+      name: e.name,
+      email: e.email ?? null,
+      position: e.position || '',
+      department: dept,
+      role: (e.role as 'ceo' | 'manager' | 'employee') || 'employee',
+      productivityScore: e.productivity_score !== null && e.productivity_score !== undefined ? Number(e.productivity_score) : null,
+      payRate: e.pay_rate !== null && e.pay_rate !== undefined ? Number(e.pay_rate) : null
+    };
   }
 
   private getInitialAddForm(): AddEmployeeForm {
     return {
       name: '',
+      email: '',
       position: '',
-      departmentId: 1,
+      departmentId: this.departments?.[0]?.id ?? 0,
       role: 'employee',
       productivityScore: 7.0,
       payRate: 25.00
@@ -195,6 +210,7 @@ export class EmployeeDirectoryComponent implements OnInit {
     if (!this.employeeToDelete) return;
     const idToDelete = this.employeeToDelete.id;
     this.isDeleting = true;
+    this.errorMessage = '';
 
     this.api.removeEmployee(idToDelete).subscribe({
       next: () => {
@@ -202,8 +218,8 @@ export class EmployeeDirectoryComponent implements OnInit {
         this.isDeleting = false;
         this.employeeToDelete = null;
       },
-      error: () => {
-        this.employees = this.employees.filter(e => e.id !== idToDelete);
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to delete employee.');
         this.isDeleting = false;
         this.employeeToDelete = null;
       }
@@ -212,9 +228,11 @@ export class EmployeeDirectoryComponent implements OnInit {
 
   // Edit modal methods
   openEditModal(emp: Employee): void {
+    this.errorMessage = '';
     this.editingEmployee = {
       id: emp.id,
       name: emp.name,
+      email: emp.email ?? '',
       position: emp.position,
       departmentId: emp.department.id,
       role: emp.role,
@@ -231,60 +249,41 @@ export class EmployeeDirectoryComponent implements OnInit {
   saveEdit(): void {
     if (!this.editingEmployee) return;
     this.isSavingEdit = true;
+    this.errorMessage = '';
     const empId = this.editingEmployee.id;
-    const dept = this.departments.find(d => d.id === Number(this.editingEmployee?.departmentId)) || {
-      id: Number(this.editingEmployee.departmentId),
-      name: 'General'
-    };
 
-    const payload = {
-      name: this.editingEmployee.name,
-      position: this.editingEmployee.position,
-      department: dept.id,
-      departmentId: dept.id,
+    const payload: Record<string, unknown> = {
+      name: this.editingEmployee.name.trim(),
+      position: this.editingEmployee.position.trim(),
+      department: Number(this.editingEmployee.departmentId),
       role: this.editingEmployee.role,
       productivity_score: this.editingEmployee.productivityScore !== null && this.editingEmployee.productivityScore !== undefined ? Number(this.editingEmployee.productivityScore) : null,
       pay_rate: this.editingEmployee.payRate !== null && this.editingEmployee.payRate !== undefined ? Number(this.editingEmployee.payRate) : null
     };
+    if (this.editingEmployee.email.trim()) {
+      payload['email'] = this.editingEmployee.email.trim();
+    }
 
     this.api.updateEmployee(empId, payload).subscribe({
-      next: () => {
+      next: updatedEmp => {
+        const mapped = this.toUiEmployee(updatedEmp);
         const index = this.employees.findIndex(e => e.id === empId);
-        if (index !== -1 && this.editingEmployee) {
-          this.employees[index] = {
-            ...this.employees[index],
-            name: this.editingEmployee.name,
-            position: this.editingEmployee.position,
-            department: dept,
-            role: this.editingEmployee.role,
-            productivityScore: this.editingEmployee.productivityScore !== null && this.editingEmployee.productivityScore !== undefined ? Number(this.editingEmployee.productivityScore) : null,
-            payRate: this.editingEmployee.payRate !== null && this.editingEmployee.payRate !== undefined ? Number(this.editingEmployee.payRate) : null
-          };
+        if (index !== -1) {
+          this.employees[index] = mapped;
         }
         this.isSavingEdit = false;
         this.editingEmployee = null;
       },
-      error: () => {
-        const index = this.employees.findIndex(e => e.id === empId);
-        if (index !== -1 && this.editingEmployee) {
-          this.employees[index] = {
-            ...this.employees[index],
-            name: this.editingEmployee.name,
-            position: this.editingEmployee.position,
-            department: dept,
-            role: this.editingEmployee.role,
-            productivityScore: this.editingEmployee.productivityScore !== null && this.editingEmployee.productivityScore !== undefined ? Number(this.editingEmployee.productivityScore) : null,
-            payRate: this.editingEmployee.payRate !== null && this.editingEmployee.payRate !== undefined ? Number(this.editingEmployee.payRate) : null
-          };
-        }
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to update employee.');
         this.isSavingEdit = false;
-        this.editingEmployee = null;
       }
     });
   }
 
   // Add modal methods
   openAddModal(): void {
+    this.errorMessage = '';
     this.newEmployee = this.getInitialAddForm();
     this.isAddModalOpen = true;
   }
@@ -294,41 +293,35 @@ export class EmployeeDirectoryComponent implements OnInit {
     this.isAddModalOpen = false;
   }
 
-  async saveNewEmployee(): Promise<void> {
+  saveNewEmployee(): void {
     if (!this.newEmployee.name.trim() || !this.newEmployee.position.trim()) return;
+    if (!this.newEmployee.departmentId) {
+      this.errorMessage = 'Please select a department.';
+      return;
+    }
     this.isAdding = true;
+    this.errorMessage = '';
 
-    const dept = this.departments.find(d => d.id === Number(this.newEmployee.departmentId)) || {
-      id: Number(this.newEmployee.departmentId),
-      name: 'General'
-    };
-
-    const payload = {
+    const payload: Record<string, unknown> = {
       name: this.newEmployee.name.trim(),
       position: this.newEmployee.position.trim(),
-      department: dept.id,
-      departmentId: dept.id,
+      department: Number(this.newEmployee.departmentId),
       role: this.newEmployee.role,
       productivity_score: this.newEmployee.productivityScore !== null && this.newEmployee.productivityScore !== undefined ? Number(this.newEmployee.productivityScore) : null,
       pay_rate: this.newEmployee.payRate !== null && this.newEmployee.payRate !== undefined ? Number(this.newEmployee.payRate) : null
     };
+    if (this.newEmployee.email.trim()) {
+      payload['email'] = this.newEmployee.email.trim();
+    }
 
     this.api.addRosterEmployee(payload).subscribe({
-      next: (createdEmp) => {
-        const created: Employee = {
-          id: createdEmp.id,
-          name: createdEmp.name,
-          position: createdEmp.position,
-          department: dept,
-          role: this.newEmployee.role,
-          productivityScore: this.newEmployee.productivityScore !== null && this.newEmployee.productivityScore !== undefined ? Number(this.newEmployee.productivityScore) : null,
-          payRate: this.newEmployee.payRate !== null && this.newEmployee.payRate !== undefined ? Number(this.newEmployee.payRate) : null
-        };
+      next: createdEmp => {
+        const created = this.toUiEmployee(createdEmp);
         this.employees.unshift(created);
 
         if (this.currentShift) {
-          this.api.assign(this.currentShift.id, created.id).subscribe({
-            next: (updatedShift) => {
+          this.api.assign(this.currentShift.id, created.id, {}, '', this.currentShift).subscribe({
+            next: updatedShift => {
               this.isAdding = false;
               this.isAddModalOpen = false;
               this.employeeAdded.emit({ employee: created, shift: updatedShift });
@@ -345,37 +338,9 @@ export class EmployeeDirectoryComponent implements OnInit {
           this.employeeAdded.emit({ employee: created });
         }
       },
-      error: () => {
-        const nextId = this.employees.length > 0 ? Math.max(...this.employees.map(e => e.id)) + 1 : 1;
-        const created: Employee = {
-          id: nextId,
-          name: this.newEmployee.name.trim(),
-          position: this.newEmployee.position.trim(),
-          department: dept,
-          role: this.newEmployee.role,
-          productivityScore: this.newEmployee.productivityScore !== null && this.newEmployee.productivityScore !== undefined ? Number(this.newEmployee.productivityScore) : null,
-          payRate: this.newEmployee.payRate !== null && this.newEmployee.payRate !== undefined ? Number(this.newEmployee.payRate) : null
-        };
-        this.employees.unshift(created);
-
-        if (this.currentShift) {
-          this.api.assign(this.currentShift.id, created.id).subscribe({
-            next: (updatedShift) => {
-              this.isAdding = false;
-              this.isAddModalOpen = false;
-              this.employeeAdded.emit({ employee: created, shift: updatedShift });
-            },
-            error: () => {
-              this.isAdding = false;
-              this.isAddModalOpen = false;
-              this.employeeAdded.emit({ employee: created });
-            }
-          });
-        } else {
-          this.isAdding = false;
-          this.isAddModalOpen = false;
-          this.employeeAdded.emit({ employee: created });
-        }
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to add employee.');
+        this.isAdding = false;
       }
     });
   }
