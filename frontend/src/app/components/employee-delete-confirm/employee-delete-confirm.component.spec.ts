@@ -1,5 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, provideRouter } from '@angular/router';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { EmployeeDeleteConfirmComponent } from './employee-delete-confirm.component';
 
 describe('EmployeeDeleteConfirmComponent', () => {
@@ -11,6 +13,8 @@ describe('EmployeeDeleteConfirmComponent', () => {
       imports: [EmployeeDeleteConfirmComponent],
       providers: [
         provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: ActivatedRoute,
           useValue: { snapshot: { paramMap: { get: () => '1' } } }

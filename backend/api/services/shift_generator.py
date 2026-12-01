@@ -123,29 +123,7 @@ class ShiftGeneratorService:
 
     def _get_company_hours_map(self) -> Dict[int, Tuple[Optional[datetime.time], Optional[datetime.time]]]:
         """Returns a dict mapping day_of_week (0=Monday..6=Sunday) to (start_time, end_time)."""
-        ch = CompanyHours.objects.filter(company=self.company).first()
-        if not ch:
-            default_start = datetime.time(8, 0)
-            default_end = datetime.time(18, 0)
-            return {
-                0: (default_start, default_end),
-                1: (default_start, default_end),
-                2: (default_start, default_end),
-                3: (default_start, default_end),
-                4: (default_start, default_end),
-                5: (None, None),
-                6: (None, None),
-            }
-
-        return {
-            0: (ch.monday_start, ch.monday_end),
-            1: (ch.tuesday_start, ch.tuesday_end),
-            2: (ch.wednesday_start, ch.wednesday_end),
-            3: (ch.thursday_start, ch.thursday_end),
-            4: (ch.friday_start, ch.friday_end),
-            5: (ch.saturday_start, ch.saturday_end),
-            6: (ch.sunday_start, ch.sunday_end),
-        }
+        return CompanyHours.get_hours_map(self.company)
 
     def _seed_existing_schedules(self, days: List[Dict[str, Any]]):
         """Populates initial load and concurrency from existing non-cancelled schedules."""
@@ -335,8 +313,8 @@ class ShiftGeneratorService:
         """
         Validates whether an employee can work a specific shift window on a given date:
         1. Checks for approved TimeOffRequests covering shift_date.
-        2. Checks whether an AvailabilitySlot on shift_date's day_of_week fully covers
-           [start_time, end_time].
+        2. Checks unavailable_days on employee profile.
+        3. Checks CompanyHours for shift_date's weekday and dynamically clamps AvailabilitySlots.
         """
         # 1. Approved time-off check
         on_leave = TimeOffRequest.objects.filter(
@@ -348,17 +326,38 @@ class ShiftGeneratorService:
         if on_leave:
             return False, f"Employee {employee} has approved time-off on {shift_date}."
 
-        # 2. Availability slot check (must cover start_time <= slot.start and slot.end >= end_time)
+        dow = shift_date.weekday()
+        if dow in (employee.unavailable_days or []):
+            return False, f"Employee {employee} is marked unavailable on {shift_date.strftime('%A')}."
+
+        c_open, c_close = self._get_company_hours_map().get(dow, (None, None))
+        if c_open is None or c_close is None or c_close <= c_open:
+            return False, f"Company is closed on {shift_date.strftime('%A')}."
+        if start_time < c_open or end_time > c_close:
+            return (
+                False,
+                f"Shift ({start_time:%H:%M}-{end_time:%H:%M}) falls outside company operating hours on {shift_date.strftime('%A')} ({c_open:%H:%M}-{c_close:%H:%M}).",
+            )
+
+        # 2. Availability slot check (clamped dynamically to company hours)
         all_emp_slots = AvailabilitySlot.objects.filter(employee=employee)
         if all_emp_slots.exists():
-            dow = shift_date.weekday()
-            dow_slots = all_emp_slots.filter(day_of_week=dow)
-            if not dow_slots.exists():
+            dow_slots = list(all_emp_slots.filter(day_of_week=dow))
+            if not dow_slots:
                 return False, f"Employee {employee} has no availability slot on {shift_date.strftime('%A')}."
 
-            covered = dow_slots.filter(start_time__lte=start_time, end_time__gte=end_time).exists()
+            eff_slots = CompanyHours.clamp_slots(
+                [(s.start_time, s.end_time) for s in dow_slots], c_open, c_close
+            )
+            if not eff_slots:
+                return (
+                    False,
+                    f"Employee {employee} available hours on {shift_date.strftime('%A')} fall outside company operating hours ({c_open:%H:%M}-{c_close:%H:%M}).",
+                )
+
+            covered = any(est <= start_time and eet >= end_time for est, eet in eff_slots)
             if not covered:
-                slot_ranges = ", ".join(f"{s.start_time:%H:%M}-{s.end_time:%H:%M}" for s in dow_slots)
+                slot_ranges = ", ".join(f"{est:%H:%M}-{eet:%H:%M}" for est, eet in eff_slots)
                 return (
                     False,
                     f"Employee {employee} available hours on {shift_date.strftime('%A')} ({slot_ranges}) do not cover shift ({start_time:%H:%M}-{end_time:%H:%M}).",
@@ -421,43 +420,23 @@ class ShiftGeneratorService:
         emp_warning = None
 
         if employee:
-            # Check leave first
-            on_leave = TimeOffRequest.objects.filter(
-                employee=employee,
-                status=TimeOffRequest.Status.APPROVED,
-                start_date__lte=day["date"],
-                end_date__gte=day["date"],
-            ).exists()
+            matching = []
+            last_reason = None
+            for s in candidates:
+                st = minutes_to_time(s)
+                et = minutes_to_time(s + dur_min)
+                ok, reason = self._is_employee_available(employee, day["date"], st, et)
+                if ok:
+                    matching.append(s)
+                elif last_reason is None:
+                    last_reason = reason
 
-            if on_leave:
-                emp_warning = f"Employee {employee} has approved time-off on {day['date']}."
-                valid_candidates = candidates
+            if matching:
+                assigned_emp = employee
+                valid_candidates = matching
             else:
-                all_emp_slots = AvailabilitySlot.objects.filter(employee=employee)
-                if all_emp_slots.exists():
-                    dow = day["date"].weekday()
-                    dow_slots = all_emp_slots.filter(day_of_week=dow)
-                    if not dow_slots.exists():
-                        emp_warning = f"Employee {employee} has no availability slot on {day['date'].strftime('%A')}."
-                        valid_candidates = candidates
-                    else:
-                        matching = []
-                        for s in candidates:
-                            st = minutes_to_time(s)
-                            et = minutes_to_time(s + dur_min)
-                            if dow_slots.filter(start_time__lte=st, end_time__gte=et).exists():
-                                matching.append(s)
-
-                        if matching:
-                            assigned_emp = employee
-                            valid_candidates = matching
-                        else:
-                            slot_ranges = ", ".join(f"{sl.start_time:%H:%M}-{sl.end_time:%H:%M}" for sl in dow_slots)
-                            emp_warning = f"Employee {employee} available hours on {day['date'].strftime('%A')} ({slot_ranges}) do not cover shift duration ({duration_hours:.1f}h)."
-                            valid_candidates = candidates
-                else:
-                    assigned_emp = employee
-                    valid_candidates = candidates
+                emp_warning = last_reason or f"Employee {employee} is not available for shift duration ({duration_hours:.1f}h) on {day['date'].strftime('%A')}."
+                valid_candidates = candidates
         else:
             valid_candidates = candidates
 

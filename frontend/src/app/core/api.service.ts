@@ -1,21 +1,16 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, catchError, forkJoin, map, of, switchMap } from 'rxjs';
+import { Observable, forkJoin, map } from 'rxjs';
 import { API_URL } from './api';
-import { DepartmentRef, Me, Role } from './models';
+import { AuthService } from './auth.service';
+import { DepartmentRef, Me, MyProfile, Role } from './models';
 
 export interface Department extends DepartmentRef { employee_count: number; managers: string[]; }
 
-export type MilestoneStatus = 'todo' | 'in_progress' | 'done';
-export interface Milestone {
-  id: number; project: number; title: string; description: string; due_date: string | null;
-  status: MilestoneStatus; assigned_to_me: boolean;
-  assignees: { id: number; name: string }[];   // only filled in for managers
-}
 export interface Project {
   id: number; company: number; department: number | null; department_name: string | null; name: string;
   description: string; priority: 'low' | 'medium' | 'high'; is_active: boolean; can_edit: boolean;
-  milestones: Milestone[]; milestone_counts: { total: number; done: number };
+  tasks: TaskItem[]; task_counts: { total: number; done: number };
 }
 
 export interface Skill {
@@ -24,6 +19,8 @@ export interface Skill {
   company_name?: string;
   name: string;
   description: string;
+  employees_count?: number;
+  tasks_count?: number;
 }
 
 export interface Employee {
@@ -53,14 +50,30 @@ export interface Employee {
 
 export interface JoinCode {
   id: number;
+  company: number;
   code: string;
   role: 'manager' | 'employee';
-  departments: DepartmentRef[];
-  status: 'used' | 'unused';
-  created_by: string | null;
-  used_by: string | null;
+  is_active: boolean;
+  uses_count: number;
+  created_by: number | null;
+  created_by_name: string | null;
   created_at: string;
-  used_at: string | null;
+}
+
+export interface JoinRequestItem {
+  id: number;
+  user: number;
+  user_name: string;
+  user_email: string;
+  company: number;
+  company_name: string;
+  join_code: number | null;
+  code_value: string | null;
+  requested_role: 'manager' | 'employee';
+  status: 'pending' | 'accepted' | 'declined';
+  reviewed_by: number | null;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 export interface TransferRequest {
@@ -106,12 +119,16 @@ export interface Slot {
 /** note: what the manager / General Manager wants this person to do (only the person and their managers get it). */
 export interface ShiftPerson { id: number; employee_id: number; name: string; is_roster: boolean; is_minor: boolean; note: string; }
 
+export type TaskStatus = 'todo' | 'in_progress' | 'done';
+
 export interface TaskItem {
   id: number;
   company: number;
   name: string;
   description: string;
   priority: 'low' | 'medium' | 'high';
+  status?: TaskStatus;
+  due_date?: string | null;
   preferred_window: string;
   preferred_day?: number | null;
   preferred_day_name?: string | null;
@@ -125,6 +142,8 @@ export interface TaskItem {
   department: number | null;
   department_name?: string | null;
   employee: number | null;
+  employee_name?: string | null;
+  assigned_to_me?: boolean;
 }
 
 export interface ScheduleRecord {
@@ -140,6 +159,7 @@ export interface ScheduleRecord {
   notes: string;
   task_required_people?: number | null;
   department?: number | null;
+  department_name?: string | null;
   created_at?: string;
   modified_at?: string;
 }
@@ -252,168 +272,127 @@ export interface CompatibilityGroup {
   updated_at: string;
 }
 
+export interface CompatibilityPair {
+  id: number;
+  employee_a: number;
+  employee_a_name: string;
+  employee_b: number;
+  employee_b_name: string;
+  score: number;
+  rated_by?: string | number | null;
+}
+
 export interface TransferOutcome { outcome: 'done' | 'pending'; employee: Employee; }
 
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private http = inject(HttpClient);
+  private auth = inject(AuthService);
+
+  private companyId(explicit?: number): number | undefined {
+    return explicit ?? this.auth.me()?.profile?.company?.id;
+  }
 
   // departments
-  departments(): Observable<Department[]> { return this.http.get<Department[]>(`${API_URL}/departments/`); }
-  addDepartment(name: string): Observable<Department> { return this.http.post<Department>(`${API_URL}/departments/`, { name }); }
+  departments(companyId?: number): Observable<Department[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    return this.http.get<Department[]>(`${API_URL}/departments/`, { params });
+  }
+  addDepartment(name: string, company?: number): Observable<Department> {
+    const cid = this.companyId(company);
+    return this.http.post<Department>(`${API_URL}/departments/`, cid !== undefined ? { name, company: cid } : { name });
+  }
   renameDepartment(id: number, name: string): Observable<Department> { return this.http.patch<Department>(`${API_URL}/departments/${id}/`, { name }); }
   deleteDepartment(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/departments/${id}/`); }
 
   private latestShifts: Shift[] = [];
-  private latestEmployees: Employee[] = [];
-
-  private getLocalEmployees(): Employee[] {
-    try {
-      const data = localStorage.getItem('sw_local_employees');
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  private saveLocalEmployee(emp: Employee): void {
-    try {
-      const list = this.getLocalEmployees();
-      const idx = list.findIndex(e => e.id === emp.id);
-      if (idx >= 0) {
-        list[idx] = emp;
-      } else {
-        list.push(emp);
-      }
-      localStorage.setItem('sw_local_employees', JSON.stringify(list));
-    } catch {}
-  }
 
   // employees
-  employees(): Observable<Employee[]> {
-    return this.http.get<Employee[]>(`${API_URL}/employees/`).pipe(
-      map(apiList => {
-        const local = this.getLocalEmployees();
-        const localMap = new Map(local.map(e => [e.id, e]));
-        const combined = apiList.map(e => localMap.get(e.id) || e);
-        for (const e of local) {
-          if (!combined.some(c => c.id === e.id)) {
-            combined.push(e);
-          }
-        }
-        this.latestEmployees = combined;
-        return combined;
-      }),
-      catchError(() => {
-        const local = this.getLocalEmployees();
-        const fallback: Employee[] = [
-          {
-            id: 1, name: 'Carol Williams', first_name: 'Carol', last_name: 'Williams',
-            email: 'manager1@shiftwise.com', role: 'manager', position: 'Operations Manager',
-            department: { id: 1, name: 'Operations' }, extra_departments: [],
-            productivity_score: 9.0, pay_rate: 62.00, is_roster: false, user_id: 1,
-            managed_department_ids: [1], employment_type: 'full_time', allow_overtime: false,
-            date_of_birth: null, age: null, is_minor: false, pending_transfer: null
-          },
-          {
-            id: 2, name: 'Alice Johnson', first_name: 'Alice', last_name: 'Johnson',
-            email: 'emp1@shiftwise.com', role: 'employee', position: 'Senior Developer',
-            department: { id: 2, name: 'Engineering' }, extra_departments: [{ id: 1, name: 'Operations' }],
-            productivity_score: 8.5, pay_rate: 55.00, is_roster: false, user_id: 2,
-            managed_department_ids: [], employment_type: 'full_time', allow_overtime: false,
-            date_of_birth: null, age: null, is_minor: false, pending_transfer: null
-          },
-          {
-            id: 3, name: 'Bob Smith', first_name: 'Bob', last_name: 'Smith',
-            email: 'emp2@shiftwise.com', role: 'employee', position: 'Floor Associate',
-            department: { id: 1, name: 'Operations' }, extra_departments: [],
-            productivity_score: 7.0, pay_rate: 35.00, is_roster: false, user_id: 3,
-            managed_department_ids: [], employment_type: 'full_time', allow_overtime: false,
-            date_of_birth: null, age: null, is_minor: false, pending_transfer: null
-          }
-        ];
-        const localMap = new Map(local.map(e => [e.id, e]));
-        const combined = fallback.map(e => localMap.get(e.id) || e);
-        for (const e of local) {
-          if (!combined.some(c => c.id === e.id)) {
-            combined.push(e);
-          }
-        }
-        this.latestEmployees = combined;
-        return of(combined);
-      })
-    );
+  employees(companyId?: number): Observable<Employee[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    return this.http.get<Employee[]>(`${API_URL}/employees/`, { params });
   }
 
   addRosterEmployee(body: Record<string, unknown>): Observable<Employee> {
-    return this.http.post<Employee>(`${API_URL}/employees/`, body).pipe(
-      map(res => {
-        const emp: Employee = {
-          id: (res && res.id) ? res.id : Date.now(),
-          user_id: (res && res.user_id) ? res.user_id : Date.now(),
-          first_name: (body['first_name'] as string) || (body['name'] as string)?.split(' ')[0] || 'Employee',
-          last_name: (body['last_name'] as string) || (body['name'] as string)?.split(' ').slice(1).join(' ') || '',
-          name: (body['name'] as string) || `${body['first_name'] || ''} ${body['last_name'] || ''}`.trim() || 'Employee',
-          email: (body['email'] as string) || null,
-          position: (body['position'] as string) || 'Staff',
-          department: typeof body['department'] === 'object' ? (body['department'] as DepartmentRef) : { id: Number(body['departmentId'] || body['department'] || 1), name: 'Operations' },
-          extra_departments: [],
-          role: (body['role'] as Role) || 'employee',
-          productivity_score: body['productivity_score'] != null ? Number(body['productivity_score']) : (body['productivityScore'] != null ? Number(body['productivityScore']) : 7.0),
-          pay_rate: body['pay_rate'] != null ? Number(body['pay_rate']) : (body['payRate'] != null ? Number(body['payRate']) : 25.00),
-          managed_department_ids: [],
-          is_roster: true,
-          employment_type: 'full_time',
-          allow_overtime: false,
-          date_of_birth: null,
-          age: null,
-          is_minor: false,
-          pending_transfer: null
-        };
-        this.saveLocalEmployee(emp);
-        return emp;
-      }),
-      catchError(() => {
-        const emp: Employee = {
-          id: Date.now(),
-          user_id: Date.now(),
-          first_name: (body['first_name'] as string) || (body['name'] as string)?.split(' ')[0] || 'Employee',
-          last_name: (body['last_name'] as string) || (body['name'] as string)?.split(' ').slice(1).join(' ') || '',
-          name: (body['name'] as string) || `${body['first_name'] || ''} ${body['last_name'] || ''}`.trim() || 'Employee',
-          email: (body['email'] as string) || null,
-          position: (body['position'] as string) || 'Staff',
-          department: typeof body['department'] === 'object' ? (body['department'] as DepartmentRef) : { id: Number(body['departmentId'] || body['department'] || 1), name: 'Operations' },
-          extra_departments: [],
-          role: (body['role'] as Role) || 'employee',
-          productivity_score: body['productivity_score'] != null ? Number(body['productivity_score']) : (body['productivityScore'] != null ? Number(body['productivityScore']) : 7.0),
-          pay_rate: body['pay_rate'] != null ? Number(body['pay_rate']) : (body['payRate'] != null ? Number(body['payRate']) : 25.00),
-          managed_department_ids: [],
-          is_roster: true,
-          employment_type: 'full_time',
-          allow_overtime: false,
-          date_of_birth: null,
-          age: null,
-          is_minor: false,
-          pending_transfer: null
-        };
-        this.saveLocalEmployee(emp);
-        return of(emp);
-      })
-    );
+    const cid = this.companyId(typeof body['company'] === 'number' ? body['company'] : undefined);
+    const payload = cid !== undefined && body['company'] === undefined ? { ...body, company: cid } : body;
+    return this.http.post<Employee>(`${API_URL}/employees/`, payload);
   }
-  updateEmployee(id: number, body: Record<string, unknown>): Observable<Employee> { return this.http.patch<Employee>(`${API_URL}/employees/${id}/`, body); }
-  removeEmployee(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/employees/${id}/`); }
+
+  updateEmployee(id: number, body: Record<string, unknown>): Observable<Employee> {
+    return this.http.patch<Employee>(`${API_URL}/employees/${id}/`, body);
+  }
+
+  removeEmployee(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/employees/${id}/`);
+  }
+
   transfer(id: number, department: number): Observable<TransferOutcome> { return this.http.post<TransferOutcome>(`${API_URL}/employees/${id}/transfer/`, { department }); }
 
   // compatibility scores (managers and General Manager)
+  pairwiseCompatibility(companyId?: number): Observable<CompatibilityPair[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    return this.http.get<CompatibilityPair[]>(`${API_URL}/compatibility/`, { params });
+  }
+
+  savePairwiseScore(employee_a: number, employee_b: number, score: number, id?: number | null): Observable<CompatibilityPair> {
+    if (id) {
+      return this.http.patch<CompatibilityPair>(`${API_URL}/compatibility/${id}/`, { score });
+    }
+    const sortedA = Math.min(employee_a, employee_b);
+    const sortedB = Math.max(employee_a, employee_b);
+    return this.http.post<CompatibilityPair>(`${API_URL}/compatibility/`, { employee_a: sortedA, employee_b: sortedB, score });
+  }
+
+  deletePairwiseScore(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/compatibility/${id}/`);
+  }
+
   compatibilityGroups(): Observable<CompatibilityGroup[]> { return this.http.get<CompatibilityGroup[]>(`${API_URL}/compatibility-groups/`); }
   rateGroup(employees: number[], score: number): Observable<CompatibilityGroup> { return this.http.post<CompatibilityGroup>(`${API_URL}/compatibility-groups/`, { employees, score }); }
   deleteGroup(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/compatibility-groups/${id}/`); }
 
-  // join codes
-  codes(): Observable<JoinCode[]> { return this.http.get<JoinCode[]>(`${API_URL}/join-codes/`); }
-  createCode(role: 'manager' | 'employee', departments: number[]): Observable<JoinCode> { return this.http.post<JoinCode>(`${API_URL}/join-codes/`, { role, departments }); }
+  // join codes & join requests
+  codes(companyId?: number): Observable<JoinCode[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    return this.http.get<JoinCode[]>(`${API_URL}/join-codes/`, { params });
+  }
+  ensureCode(role: 'manager' | 'employee' = 'employee', companyId?: number): Observable<JoinCode> {
+    const cid = this.companyId(companyId);
+    return this.http.post<JoinCode>(`${API_URL}/join-codes/ensure/`, cid !== undefined ? { role, company: cid } : { role });
+  }
+  regenerateCode(id: number): Observable<JoinCode> {
+    return this.http.post<JoinCode>(`${API_URL}/join-codes/${id}/regenerate/`, {});
+  }
   revokeCode(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/join-codes/${id}/`); }
+
+  joinRequests(status = 'pending', companyId?: number): Observable<JoinRequestItem[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    if (status) { params = params.set('status', status); }
+    return this.http.get<JoinRequestItem[]>(`${API_URL}/join-requests/`, { params });
+  }
+  acceptJoinRequest(
+    id: number,
+    body: { department: number; role?: Role; position?: string; pay_rate?: number | null; productivity_score?: number | null }
+  ): Observable<Employee> {
+    return this.http.post<Employee>(`${API_URL}/join-requests/${id}/accept/`, body);
+  }
+  declineJoinRequest(id: number): Observable<JoinRequestItem> {
+    return this.http.post<JoinRequestItem>(`${API_URL}/join-requests/${id}/decline/`, {});
+  }
+  withdrawJoinRequest(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/join-requests/${id}/`);
+  }
 
   // transfers and notifications
   acceptTransfer(id: number): Observable<TransferRequest> { return this.http.post<TransferRequest>(`${API_URL}/transfer-requests/${id}/accept/`, {}); }
@@ -422,32 +401,46 @@ export class ApiService {
   markRead(id: number): Observable<{ unread_notifications: number }> { return this.http.post<{ unread_notifications: number }>(`${API_URL}/notifications/${id}/read/`, {}); }
   markAllRead(): Observable<{ unread_notifications: number }> { return this.http.post<{ unread_notifications: number }>(`${API_URL}/notifications/read-all/`, {}); }
 
-  // projects (optional feature)
-  projects(): Observable<Project[]> { return this.http.get<Project[]>(`${API_URL}/projects/`); }
+  // projects
+  projects(companyId?: number): Observable<Project[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    return this.http.get<Project[]>(`${API_URL}/projects/`, { params });
+  }
   projectPeople(department: number | null): Observable<{ id: number; name: string }[]> {
     let params = new HttpParams();
+    const cid = this.companyId();
+    if (cid !== undefined) { params = params.set('company', cid); }
     if (department) { params = params.set('department', department); }
     return this.http.get<{ id: number; name: string }[]>(`${API_URL}/projects/people/`, { params });
   }
   saveProject(id: number | null, body: Partial<Project> & { company?: number }): Observable<Project> {
-    return id ? this.http.patch<Project>(`${API_URL}/projects/${id}/`, body) : this.http.post<Project>(`${API_URL}/projects/`, body);
+    if (id) {
+      return this.http.patch<Project>(`${API_URL}/projects/${id}/`, body);
+    }
+    const cid = this.companyId(body.company);
+    const payload = cid !== undefined && body.company === undefined ? { ...body, company: cid } : body;
+    return this.http.post<Project>(`${API_URL}/projects/`, payload);
   }
-  deleteProject(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/projects/${id}/`); }
-  saveMilestone(id: number | null, body: Record<string, unknown>): Observable<Milestone> {
-    return id ? this.http.patch<Milestone>(`${API_URL}/milestones/${id}/`, body) : this.http.post<Milestone>(`${API_URL}/milestones/`, body);
+  deleteProject(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/projects/${id}/`);
   }
-  deleteMilestone(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/milestones/${id}/`); }
 
   // time off
   timeOff(status?: string, dateFrom?: string, dateTo?: string, department?: number | null): Observable<TimeOff[]> {
     let params = new HttpParams();
+    const cid = this.companyId();
+    if (cid !== undefined) { params = params.set('company', cid); }
     if (status) { params = params.set('status', status); }
     if (dateFrom) { params = params.set('date_from', dateFrom); }
     if (dateTo) { params = params.set('date_to', dateTo); }
     if (department !== null && department !== undefined) { params = params.set('department', department); }
     return this.http.get<TimeOff[]>(`${API_URL}/time-off/`, { params });
   }
-  requestTimeOff(body: { start_date: string; end_date: string; reason: string }): Observable<TimeOff> { return this.http.post<TimeOff>(`${API_URL}/time-off/`, body); }
+  requestTimeOff(body: { employee?: number; start_date: string; end_date: string; reason: string }): Observable<TimeOff> {
+    return this.http.post<TimeOff>(`${API_URL}/time-off/`, body);
+  }
   decideTimeOff(id: number, status: 'approved' | 'denied'): Observable<TimeOff> { return this.http.patch<TimeOff>(`${API_URL}/time-off/${id}/`, { status }); }
   withdrawTimeOff(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/time-off/${id}/`); }
 
@@ -460,48 +453,65 @@ export class ApiService {
   removeSlot(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/availability/${id}/`); }
 
   // tasks
-  tasks(department?: number | null): Observable<TaskItem[]> {
+  tasks(department?: number | null, companyId?: number, projectId?: number | null): Observable<TaskItem[]> {
     let params = new HttpParams();
-    if (department !== null && department !== undefined) {
-      params = params.set('department', department);
-    }
-    return this.http.get<TaskItem[]>(`${API_URL}/tasks/`, { params }).pipe(
-      catchError(() => {
-        return of<TaskItem[]>([
-          {
-            id: 1, company: 1, name: 'Register', description: 'Front register operation',
-            priority: 'medium', preferred_window: 'flexible', is_recurring: true,
-            required_people: 2, duration_hours: 4.0, skills: [], project: null,
-            department: department ?? 1, employee: null
-          },
-          {
-            id: 2, company: 1, name: 'Customer Service', description: 'Help desk & floor support',
-            priority: 'high', preferred_window: 'flexible', is_recurring: true,
-            required_people: 1, duration_hours: 8.0, skills: [], project: null,
-            department: department ?? 1, employee: null
-          },
-          {
-            id: 3, company: 1, name: 'Stocking', description: 'Inventory management & shelving',
-            priority: 'low', preferred_window: 'flexible', is_recurring: false,
-            required_people: 3, duration_hours: 6.0, skills: [], project: null,
-            department: department ?? 1, employee: null
-          }
-        ]);
-      })
-    );
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    if (department !== null && department !== undefined) { params = params.set('department', department); }
+    if (projectId !== null && projectId !== undefined) { params = params.set('project', projectId); }
+    return this.http.get<TaskItem[]>(`${API_URL}/tasks/`, { params });
+  }
+
+  createTask(body: Partial<TaskItem>): Observable<TaskItem> {
+    const payload: Partial<TaskItem> = {
+      company: this.companyId(body.company),
+      name: body.name,
+      description: body.description ?? '',
+      priority: body.priority || 'medium',
+      status: body.status || 'todo',
+      due_date: body.due_date ?? null,
+      preferred_window: body.preferred_window || 'flexible',
+      preferred_day: body.preferred_day ?? null,
+      is_recurring: body.is_recurring ?? false,
+      required_people: body.required_people ?? 1,
+      duration_hours: body.duration_hours ?? 1,
+      skills: body.skills ?? [],
+      project: body.project ?? null,
+      department: body.department ?? null,
+      employee: body.employee ?? null
+    };
+    return this.http.post<TaskItem>(`${API_URL}/tasks/`, payload);
+  }
+
+  updateTask(id: number, body: Partial<TaskItem>): Observable<TaskItem> {
+    return this.http.patch<TaskItem>(`${API_URL}/tasks/${id}/`, body);
+  }
+
+  deleteTask(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/tasks/${id}/`);
   }
 
   // skills API
   skills(company?: number): Observable<Skill[]> {
     let params = new HttpParams();
-    if (company !== null && company !== undefined) {
-      params = params.set('company', company);
+    const cid = this.companyId(company);
+    if (cid !== undefined) {
+      params = params.set('company', cid);
     }
     return this.http.get<Skill[]>(`${API_URL}/skills/`, { params });
   }
 
   createSkill(body: { company?: number; name: string; description?: string }): Observable<Skill> {
-    return this.http.post<Skill>(`${API_URL}/skills/`, body);
+    const cid = this.companyId(body.company);
+    return this.http.post<Skill>(`${API_URL}/skills/`, cid !== undefined ? { ...body, company: cid } : body);
+  }
+
+  updateSkill(id: number, body: { name?: string; description?: string }): Observable<Skill> {
+    return this.http.patch<Skill>(`${API_URL}/skills/${id}/`, body);
+  }
+
+  deleteSkill(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/skills/${id}/`);
   }
 
   // schedules API
@@ -546,8 +556,8 @@ export class ApiService {
         note: r.notes || ''
       }));
 
-      const deptId = first.department ?? (typeof task?.department === 'number' ? task.department : deptFallbackId ?? 1);
-      const deptName = deptId === 2 ? 'Engineering' : 'Operations';
+      const deptId = first.department ?? (typeof task?.department === 'number' ? task.department : deptFallbackId ?? 0);
+      const deptName = first.department_name || task?.department_name || 'General';
 
       const shiftName = (first.task_name && first.task_name !== 'Shift' ? first.task_name : (task?.name || first.task_name || 'Shift')).trim();
 
@@ -572,31 +582,13 @@ export class ApiService {
   }
 
   // hours of operation, shifts, templates, shift requests
-  setHours(open_time: string, close_time: string): Observable<{ open_time: string; close_time: string }> { return this.http.patch<{ open_time: string; close_time: string }>(`${API_URL}/company/`, { open_time, close_time }); }
-  private getDeletedShiftIds(): number[] {
-    try {
-      const data = localStorage.getItem('sw_deleted_shifts');
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
+  setCompanyHours(
+    hours: { day_of_week: number; open_time: string | null; close_time: string | null; is_closed: boolean }[]
+  ): Observable<MyProfile['company']> {
+    return this.http.patch<MyProfile['company']>(`${API_URL}/company/`, { hours });
   }
-
-  private addDeletedShiftId(id: number): void {
-    try {
-      const list = this.getDeletedShiftIds();
-      if (!list.includes(id)) {
-        list.push(id);
-        localStorage.setItem('sw_deleted_shifts', JSON.stringify(list));
-      }
-    } catch {}
-  }
-
-  private removeDeletedShiftId(id: number): void {
-    try {
-      const list = this.getDeletedShiftIds().filter(x => x !== id);
-      localStorage.setItem('sw_deleted_shifts', JSON.stringify(list));
-    } catch {}
+  setHours(open_time: string, close_time: string): Observable<MyProfile['company']> {
+    return this.http.patch<MyProfile['company']>(`${API_URL}/company/`, { open_time, close_time });
   }
 
   /** Without a department: every shift I may see that week (an employee's home and extra departments). */
@@ -609,21 +601,15 @@ export class ApiService {
       tasks: this.tasks(department)
     }).pipe(
       map(({ schedules, tasks }) => {
-        const deletedIds = new Set(this.getDeletedShiftIds());
-        const mapped = this.groupSchedulesToShifts(schedules || [], tasks || [], department)
-          .filter(s => !deletedIds.has(s.id));
+        const mapped = this.groupSchedulesToShifts(schedules || [], tasks || [], department);
         this.latestShifts = mapped;
         return mapped;
-      }),
-      catchError(() => {
-        this.latestShifts = [];
-        return of([]);
       })
     );
   }
 
   createShift(body: Record<string, unknown>): Observable<Shift> {
-    const deptId = typeof body['department'] === 'number' ? body['department'] : 1;
+    const deptId = typeof body['department'] === 'number' ? body['department'] : null;
     const task = typeof body['task'] === 'number' ? body['task'] : null;
     const taskName = (body['name'] as string) || (body['task_name'] as string) || 'Shift';
     const shiftDate = (body['shift_date'] as string) || '2026-11-09';
@@ -633,6 +619,7 @@ export class ApiService {
     const employees = Array.isArray(body['employees']) ? body['employees'] : (body['employee'] ? [body['employee']] : []);
 
     const schedulePayload = {
+      company: this.companyId(),
       department: deptId,
       task: task,
       task_name: taskName,
@@ -647,8 +634,8 @@ export class ApiService {
     return this.http.post<ScheduleRecord[] | ScheduleRecord>(`${API_URL}/schedules/`, schedulePayload).pipe(
       map(res => {
         const records = Array.isArray(res) ? res : [res];
-        const shiftId = records[0]?.id || Date.now();
-        this.removeDeletedShiftId(shiftId);
+        const first = records[0];
+        const shiftId = first?.id || 0;
 
         const assignedList: ShiftPerson[] = [];
         for (const r of records) {
@@ -664,9 +651,12 @@ export class ApiService {
           }
         }
 
+        const resolvedDeptId = first?.department ?? deptId ?? 0;
+        const resolvedDeptName = first?.department_name || 'General';
+
         const shift: Shift = {
           id: shiftId,
-          department: { id: deptId, name: deptId === 1 ? 'Operations' : 'Engineering' },
+          department: { id: resolvedDeptId, name: resolvedDeptName },
           name: taskName,
           shift_date: shiftDate,
           start_time: startTime.slice(0, 5),
@@ -709,7 +699,6 @@ export class ApiService {
   }
 
   deleteShift(id: number, scheduleIds?: number[]): Observable<void> {
-    this.addDeletedShiftId(id);
     this.latestShifts = this.latestShifts.filter(s => s.id !== id);
 
     if (scheduleIds && scheduleIds.length) {
@@ -737,11 +726,13 @@ export class ApiService {
       map(records => {
         let currentShift = shift || this.latestShifts.find(s => s.id === id);
         if (!currentShift) {
+          const recDeptId = records[0]?.department ?? 0;
+          const recDeptName = records[0]?.department_name || 'General';
           currentShift = {
             id,
-            department: { id: 1, name: 'Operations' },
+            department: { id: recDeptId, name: recDeptName },
             name: shift?.name || 'Shift',
-            shift_date: shift?.shift_date || '2026-11-09',
+            shift_date: shift?.shift_date || '',
             start_time: shift?.start_time || '09:00',
             end_time: shift?.end_time || '17:00',
             headcount: shift?.headcount || 1,
@@ -858,7 +849,16 @@ export class ApiService {
   acceptShiftRequest(id: number): Observable<ShiftRequest> { return this.http.post<ShiftRequest>(`${API_URL}/shift-requests/${id}/accept/`, {}); }
   declineShiftRequest(id: number): Observable<ShiftRequest> { return this.http.post<ShiftRequest>(`${API_URL}/shift-requests/${id}/decline/`, {}); }
 
-  // account
-  leaveCompany(): Observable<Me> { return this.http.post<Me>(`${API_URL}/me/leave/`, {}); }
-  joinCompany(join_code: string): Observable<Me> { return this.http.post<Me>(`${API_URL}/me/join/`, { join_code }); }
+  // account & company management
+  leaveCompany(): Observable<Me> {
+    return this.http.post<Me>(`${API_URL}/me/leave/`, {});
+  }
+
+  joinCompany(join_code: string): Observable<Me> {
+    return this.http.post<Me>(`${API_URL}/me/join/`, { join_code });
+  }
+
+  createCompany(name: string): Observable<Me> {
+    return this.http.post<Me>(`${API_URL}/companies/`, { name });
+  }
 }

@@ -1,3 +1,10 @@
+@if (errorMessage) {
+  <div class="max-w-md mx-auto my-6 px-4">
+    <div class="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-sm font-medium">
+      {{ errorMessage }}
+    </div>
+  </div>
+}
 @if (employee) {
   <div class="max-w-md mx-auto my-12 px-4">
     <div class="bg-white p-6 sm:p-8 rounded-xl border border-slate-200 shadow-sm text-center">

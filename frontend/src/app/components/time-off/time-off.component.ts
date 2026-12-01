@@ -94,7 +94,9 @@ export class TimeOffComponent {
 
   submit(): void {
     if (!this.start || !this.end) { this.error.set('Choose a start and end date.'); return; }
-    this.api.requestTimeOff({ start_date: this.start, end_date: this.end, reason: this.reason.trim() }).subscribe({
+    const employee = this.auth.me()?.profile?.id;
+    if (!employee) { this.error.set('Your employee profile is not loaded yet.'); return; }
+    this.api.requestTimeOff({ employee, start_date: this.start, end_date: this.end, reason: this.reason.trim() }).subscribe({
       next: () => { this.start = this.end = this.reason = ''; this.reload(); },
       error: err => this.error.set(errorText(err))
     });

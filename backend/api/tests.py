@@ -2071,6 +2071,486 @@ class SchedulePublicationApiTests(ScheduleApiBase):
         self.assertFalse(check_res2.data['published'])
 
 
+@FAST_HASHER
+class EmployeeDirectoryApiTests(APITestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Directory Co')
+        self.dept_ops = Department.objects.create(company=self.company, name='Operations')
+        self.dept_eng = Department.objects.create(company=self.company, name='Engineering')
+        self.manager = make_employee('mgr@dir.com', department=self.dept_ops, first='Carol', last='Manager')
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save()
+        self.client.force_authenticate(self.manager.user)
+        self.list_url = reverse('employee-list')
+
+    def test_create_roster_employee_from_name(self):
+        res = self.client.post(self.list_url, {
+            'name': 'Jane Doe',
+            'position': 'Shift Lead',
+            'department': self.dept_eng.pk,
+            'role': 'employee',
+            'productivity_score': 8.5,
+            'pay_rate': 32.5,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['name'], 'Jane Doe')
+        self.assertEqual(res.data['department'], {'id': self.dept_eng.pk, 'name': 'Engineering'})
+        self.assertIsNone(res.data['email'])
+        self.assertTrue(res.data['is_roster'])
+
+    def test_create_and_update_employee_with_email(self):
+        res = self.client.post(self.list_url, {
+            'name': 'Alex Smith',
+            'email': 'alex@dir.com',
+            'position': 'Developer',
+            'department': self.dept_eng.pk,
+            'role': 'employee',
+            'productivity_score': 9.0,
+            'pay_rate': 45.0,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['email'], 'alex@dir.com')
+        emp_id = res.data['id']
+
+        patch_res = self.client.patch(reverse('employee-detail', args=[emp_id]), {
+            'name': 'Alexandra Smith',
+            'position': 'Tech Lead',
+            'department': self.dept_ops.pk,
+            'role': 'manager',
+            'pay_rate': 52.0,
+        }, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['name'], 'Alexandra Smith')
+        self.assertEqual(patch_res.data['position'], 'Tech Lead')
+        self.assertEqual(patch_res.data['department']['id'], self.dept_ops.pk)
+        self.assertEqual(patch_res.data['role'], 'manager')
+
+        del_res = self.client.delete(reverse('employee-detail', args=[emp_id]))
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(EmployeeProfile.objects.filter(pk=emp_id).exists())
+
+
+@FAST_HASHER
+class ProjectTasksApiTests(APITestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Proj Co')
+        self.dept = Department.objects.create(company=self.company, name='Operations')
+        self.manager = make_employee('pmgr@proj.com', department=self.dept, first='Pat', last='Manager')
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save()
+        self.worker = make_employee('pemp@proj.com', department=self.dept, first='Sam', last='Worker')
+        self.client.force_authenticate(self.manager.user)
+
+    def test_project_tasks_and_people(self):
+        proj_res = self.client.post(reverse('project-list'), {
+            'company': self.company.pk,
+            'department': self.dept.pk,
+            'name': 'Store Refresh',
+            'priority': 'high',
+        }, format='json')
+        self.assertEqual(proj_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(proj_res.data['department_name'], 'Operations')
+        self.assertTrue(proj_res.data['can_edit'])
+        proj_id = proj_res.data['id']
+
+        people_res = self.client.get(reverse('project-people'), {'department': self.dept.pk})
+        self.assertEqual(people_res.status_code, status.HTTP_200_OK)
+        self.assertEqual({p['id'] for p in people_res.data}, {self.manager.pk, self.worker.pk})
+
+        task_res = self.client.post(reverse('task-list'), {
+            'project': proj_id,
+            'department': self.dept.pk,
+            'name': 'Order signage',
+            'due_date': '2026-12-10',
+            'status': 'in_progress',
+            'priority': 'high',
+            'employee': self.worker.pk,
+        }, format='json')
+        self.assertEqual(task_res.status_code, status.HTTP_201_CREATED)
+        task_id = task_res.data['id']
+        self.assertEqual(task_res.data['employee_name'], 'Sam Worker')
+        self.assertEqual(task_res.data['project_name'], 'Store Refresh')
+
+        # Employee sees assigned_to_me=True on the project's task and can update status
+        self.client.force_authenticate(self.worker.user)
+        list_res = self.client.get(reverse('project-list'), {'company': self.company.pk})
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(list_res.data[0]['can_edit'])
+        task_data = list_res.data[0]['tasks'][0]
+        self.assertTrue(task_data['assigned_to_me'])
+
+        done_res = self.client.patch(reverse('task-detail', args=[task_id]), {'status': 'done'}, format='json')
+        self.assertEqual(done_res.status_code, status.HTTP_200_OK)
+
+        proj_after = self.client.get(reverse('project-detail', args=[proj_id]))
+        self.assertEqual(proj_after.data['task_counts'], {'total': 1, 'done': 1})
+
+    def test_task_status_and_due_date_persist(self):
+        res = self.client.post(reverse('task-list'), {
+            'name': 'Audit Inventory',
+            'priority': 'high',
+            'status': 'in_progress',
+            'due_date': '2026-12-15',
+            'department': self.dept.pk,
+            'employee': self.worker.pk,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['status'], 'in_progress')
+        self.assertEqual(res.data['due_date'], '2026-12-15')
+        self.assertEqual(res.data['employee_name'], 'Sam Worker')
+
+        patch_res = self.client.patch(reverse('task-detail', args=[res.data['id']]), {'status': 'done'}, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['status'], 'done')
+
+    def test_department_infers_company(self):
+        res = self.client.post(reverse('department-list'), {'name': 'Marketing'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['company'], self.company.pk)
+
+    def test_compatibility_company_filter(self):
+        other_emp1 = make_employee('o1@other.com')
+        other_emp2 = make_employee('o2@other.com', department=other_emp1.department)
+        c1 = CompatibilityScore.objects.create(employee_a=self.manager, employee_b=self.worker, score='8.0')
+        CompatibilityScore.objects.create(employee_a=other_emp1, employee_b=other_emp2, score='6.0')
+        res = self.client.get(reverse('compatibility-list'), {'company': self.company.pk})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual([r['id'] for r in res.data], [c1.pk])
+
+
+@FAST_HASHER
+class ReusableJoinCodeApiTests(APITestCase):
+    def setUp(self):
+        self.ceo_user = User.objects.create_user(
+            username='ceo_user', email='ceo@inv.com', first_name='Casey', last_name='Boss',
+            password='pass', date_of_birth='1990-01-01'
+        )
+        self.user_a = User.objects.create_user(
+            username='user_a', email='usera@inv.com', first_name='Alex', last_name='One',
+            password='pass', date_of_birth='1995-03-10'
+        )
+        self.user_b = User.objects.create_user(
+            username='user_b', email='userb@inv.com', first_name='Blake', last_name='Two',
+            password='pass', date_of_birth='1996-04-12'
+        )
+
+    def test_create_company_and_reusable_code_flow(self):
+        # 1. CEO creates company -> gets CEO profile + default Operations dept + initial employee JoinCode
+        self.client.force_authenticate(self.ceo_user)
+        comp_res = self.client.post(reverse('create_company_api'), {'name': 'Invite Co'}, format='json')
+        self.assertEqual(comp_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(comp_res.data['profile']['role'], 'ceo')
+        company_id = comp_res.data['profile']['company']['id']
+
+        dept_eng = Department.objects.create(company_id=company_id, name='Engineering')
+
+        # 2. ensure returns existing active code (200) and tracks 0 uses initially
+        ensure_res = self.client.post(reverse('join-code-ensure'), {'role': 'employee'}, format='json')
+        self.assertEqual(ensure_res.status_code, status.HTTP_200_OK)
+        emp_code = ensure_res.data['code']
+        code_id = ensure_res.data['id']
+        self.assertEqual(ensure_res.data['uses_count'], 0)
+
+        # 3. Two different users redeem the SAME reusable code
+        self.client.force_authenticate(self.user_a)
+        join_a = self.client.post(reverse('join_company_api'), {'join_code': emp_code.lower()}, format='json')
+        self.assertEqual(join_a.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(join_a.data['profile'])
+        self.assertEqual(join_a.data['pending_join_request']['company_name'], 'Invite Co')
+
+        # Duplicate pending request is rejected
+        dup_a = self.client.post(reverse('join_company_api'), {'join_code': emp_code}, format='json')
+        self.assertEqual(dup_a.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.force_authenticate(self.user_b)
+        join_b = self.client.post(reverse('join_company_api'), {'join_code': emp_code}, format='json')
+        self.assertEqual(join_b.status_code, status.HTTP_201_CREATED)
+
+        # 4. CEO monitors "used by 2 users" on the code and sees 2 pending requests
+        self.client.force_authenticate(self.ceo_user)
+        codes_res = self.client.get(reverse('join-code-list'), {'company': company_id})
+        self.assertEqual(codes_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(codes_res.data[0]['uses_count'], 2)
+
+        reqs_res = self.client.get(reverse('join-request-list'), {'company': company_id, 'status': 'pending'})
+        self.assertEqual(reqs_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(reqs_res.data), 2)
+
+        req_a = next(r for r in reqs_res.data if r['user'] == self.user_a.pk)
+        req_b = next(r for r in reqs_res.data if r['user'] == self.user_b.pk)
+
+        # 5. CEO accepts user_a into Engineering as employee
+        accept_res = self.client.post(reverse('join-request-accept', args=[req_a['id']]), {
+            'department': dept_eng.pk,
+            'role': 'employee',
+            'position': 'Developer',
+            'pay_rate': '42.00',
+        }, format='json')
+        self.assertEqual(accept_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(accept_res.data['name'], 'Alex One')
+        self.assertEqual(accept_res.data['department'], {'id': dept_eng.pk, 'name': 'Engineering'})
+
+        # user_a now has profile and no pending request
+        self.client.force_authenticate(self.user_a)
+        me_a = self.client.get(reverse('me_api'))
+        self.assertEqual(me_a.data['profile']['department']['id'], dept_eng.pk)
+        self.assertIsNone(me_a.data['pending_join_request'])
+
+        # 6. CEO declines user_b, then regenerates the code -> old code disabled, usage preserved, new code active
+        self.client.force_authenticate(self.ceo_user)
+        dec_res = self.client.post(reverse('join-request-decline', args=[req_b['id']]), {}, format='json')
+        self.assertEqual(dec_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(dec_res.data['status'], 'declined')
+
+        regen_res = self.client.post(reverse('join-code-regenerate', args=[code_id]), {}, format='json')
+        self.assertEqual(regen_res.status_code, status.HTTP_201_CREATED)
+        self.assertNotEqual(regen_res.data['code'], emp_code)
+        self.assertEqual(regen_res.data['uses_count'], 0)
+
+        # Old code can no longer be redeemed
+        self.client.force_authenticate(self.user_b)
+        old_try = self.client.post(reverse('join_company_api'), {'join_code': emp_code}, format='json')
+        self.assertEqual(old_try.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # New code works for user_b after earlier decline
+        new_try = self.client.post(reverse('join_company_api'), {'join_code': regen_res.data['code']}, format='json')
+        self.assertEqual(new_try.status_code, status.HTTP_201_CREATED)
+
+        # Manager cannot generate manager codes or assign manager roles
+        self.client.force_authenticate(self.ceo_user)
+        mgr_profile = EmployeeProfile.objects.create(
+            user=self.user_b, company_id=company_id, department=dept_eng, role=EmployeeProfile.Role.MANAGER
+        )
+        self.client.force_authenticate(mgr_profile.user)
+        forbidden = self.client.post(reverse('join-code-ensure'), {'role': 'manager'}, format='json')
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+
+@FAST_HASHER
+class PerDayCompanyHoursAndAvailabilityTests(APITestCase):
+    def setUp(self):
+        self.ceo = make_employee('ceo_hours@example.com', first='Chief', last='Exec')
+        self.ceo.role = EmployeeProfile.Role.CEO
+        self.ceo.save(update_fields=['role'])
+        self.company = self.ceo.company
+        self.emp = make_employee('emp_hours@example.com', department=self.ceo.department, first='Ava', last='Worker')
+        self.week_start = datetime.date(2026, 11, 16)  # Monday
+
+    def test_company_hours_get_and_per_day_patch(self):
+        self.client.force_authenticate(self.emp.user)
+        # Default Mon-Fri 08:00-18:00, Sat-Sun closed returned in /api/company/ and /api/me/
+        res = self.client.get(reverse('company_api'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data['hours']), 7)
+        self.assertEqual(res.data['hours'][0]['open_time'], '08:00:00')
+        self.assertTrue(res.data['hours'][5]['is_closed'])
+
+        # Non-CEO cannot update hours
+        denied = self.client.patch(reverse('company_api'), {
+            'hours': [{'day_of_week': 0, 'open_time': '09:00', 'close_time': '17:00', 'is_closed': False}]
+        }, format='json')
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # CEO updates per-day hours (longer Monday, shorter Friday, open Saturday, closed Sunday)
+        self.client.force_authenticate(self.ceo.user)
+        bad = self.client.patch(reverse('company_api'), {
+            'hours': [{'day_of_week': 0, 'open_time': '17:00', 'close_time': '09:00', 'is_closed': False}]
+        }, format='json')
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        ok = self.client.patch(reverse('company_api'), {
+            'hours': [
+                {'day_of_week': 0, 'open_time': '07:30:00', 'close_time': '19:00:00', 'is_closed': False},
+                {'day_of_week': 4, 'open_time': '09:00:00', 'close_time': '15:00:00', 'is_closed': False},
+                {'day_of_week': 5, 'open_time': '10:00:00', 'close_time': '14:00:00', 'is_closed': False},
+                {'day_of_week': 6, 'open_time': None, 'close_time': None, 'is_closed': True},
+            ]
+        }, format='json')
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(ok.data['open_time'], '07:30:00')
+        self.assertEqual(ok.data['close_time'], '19:00:00')
+        self.assertEqual(ok.data['hours'][0]['open_time'], '07:30:00')
+        self.assertEqual(ok.data['hours'][4]['close_time'], '15:00:00')
+        self.assertFalse(ok.data['hours'][5]['is_closed'])
+        self.assertTrue(ok.data['hours'][6]['is_closed'])
+
+        # /api/me/ includes the exact same per-day schedule
+        me_res = self.client.get(reverse('me_api'))
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(me_res.data['profile']['company']['hours']), 7)
+        self.assertEqual(me_res.data['profile']['company']['hours'][5]['open_time'], '10:00:00')
+
+    def test_unrestricted_availability_dynamically_clamped_by_schedulers(self):
+        # Employee sets wide availability (06:00-21:00 on Monday, plus Sunday 09:00-17:00)
+        # even when Monday is 09:00-17:00 and Sunday is closed — API must NOT reject or delete them.
+        CompanyHours.objects.create(
+            company=self.company,
+            monday_start=datetime.time(9, 0), monday_end=datetime.time(17, 0),
+        )
+        self.client.force_authenticate(self.emp.user)
+        slot_mon = self.client.post(reverse('availability-list'), {
+            'employee': self.emp.pk, 'day_of_week': 0, 'start_time': '06:00', 'end_time': '21:00'
+        }, format='json')
+        self.assertEqual(slot_mon.status_code, status.HTTP_201_CREATED)
+
+        slot_sun = self.client.post(reverse('availability-list'), {
+            'employee': self.emp.pk, 'day_of_week': 6, 'start_time': '09:00', 'end_time': '17:00'
+        }, format='json')
+        self.assertEqual(slot_sun.status_code, status.HTTP_201_CREATED)
+
+        # Availability/days endpoint persists unavailable_days cleanly
+        put_days = self.client.put(reverse('availability-days'), {'unavailable_days': [1]}, format='json')
+        self.assertEqual(put_days.status_code, status.HTTP_200_OK)
+        self.assertEqual(put_days.data['unavailable_days'], [1])
+
+        # SmartShiftAssigner assigns Monday inside company hours (10:00-14:00 is inside clamped 09:00-17:00),
+        # but ignores Monday shift partially outside company hours (07:00-10:00) and Sunday (company closed).
+        ok_shift = Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Open Shift Mon',
+            shift_date=self.week_start, start_time=datetime.time(10, 0), end_time=datetime.time(14, 0),
+            employee=None, status=Schedule.Status.SCHEDULED,
+        )
+        early_shift = Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Early Pre-Open Mon',
+            shift_date=self.week_start, start_time=datetime.time(7, 0), end_time=datetime.time(10, 0),
+            employee=None, status=Schedule.Status.SCHEDULED,
+        )
+        sun_shift = Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Sunday Closed Shift',
+            shift_date=self.week_start + datetime.timedelta(days=6),
+            start_time=datetime.time(10, 0), end_time=datetime.time(14, 0),
+            employee=None, status=Schedule.Status.SCHEDULED,
+        )
+        from .services.shift_assigner import SmartShiftAssignerService
+        assigner = SmartShiftAssignerService(company=self.company, week_start=self.week_start, department=self.ceo.department)
+        assigner.assign()
+
+        ok_shift.refresh_from_db()
+        early_shift.refresh_from_db()
+        sun_shift.refresh_from_db()
+        self.assertIsNotNone(ok_shift.employee)
+        self.assertIsNone(early_shift.employee)
+        self.assertIsNone(sun_shift.employee)
+
+        # Verify ShiftGeneratorService clamps wide slots cleanly without rejecting them and skips unavailable_days
+        Task.objects.create(
+            company=self.company, department=self.ceo.department, name='Gen Clamped Mon Task',
+            is_recurring=False, required_people=1, duration_hours=4.0, employee=self.emp,
+            preferred_day=0, preferred_window=Task.PreferredWindow.BEGINNING_OF_DAY,
+        )
+        Task.objects.create(
+            company=self.company, department=self.ceo.department, name='Gen Unavail Tue Task',
+            is_recurring=False, required_people=1, duration_hours=4.0, employee=self.emp,
+            preferred_day=1, preferred_window=Task.PreferredWindow.BEGINNING_OF_DAY,
+        )
+        CompanyHours.objects.filter(company=self.company).update(
+            tuesday_start=datetime.time(9, 0), tuesday_end=datetime.time(17, 0)
+        )
+        Schedule.objects.filter(company=self.company).delete()
+        ShiftGeneratorService(company=self.company, week_start=self.week_start, department=self.ceo.department).generate()
+
+        mon_gen = Schedule.objects.get(task__name='Gen Clamped Mon Task')
+        tue_gen = Schedule.objects.get(task__name='Gen Unavail Tue Task')
+        self.assertEqual(mon_gen.employee, self.emp)
+        self.assertEqual(mon_gen.start_time, datetime.time(9, 0))
+        self.assertIsNone(tue_gen.employee)
+
+    def test_skill_management_counts_duplicates_rename_delete(self):
+        self.client.force_authenticate(self.ceo.user)
+        create_res = self.client.post(reverse('skill-list'), {'name': '  Forklift  ', 'description': 'Warehouse lift'}, format='json')
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        skill_id = create_res.data['id']
+        self.assertEqual(create_res.data['name'], 'Forklift')
+        self.assertEqual(create_res.data['employees_count'], 0)
+        self.assertEqual(create_res.data['tasks_count'], 0)
+
+        # Case-insensitive duplicate rejected
+        dup_res = self.client.post(reverse('skill-list'), {'name': 'forklift'}, format='json')
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Assign to employee and task, verify counts
+        self.assertEqual(
+            self.client.patch(reverse('employee-detail', args=[self.emp.pk]), {'skills': [skill_id]}, format='json').status_code,
+            status.HTTP_200_OK,
+        )
+        task = Task.objects.create(company=self.company, department=self.ceo.department, name='Pallet Move')
+        self.assertEqual(
+            self.client.patch(reverse('task-detail', args=[task.pk]), {'skills': [skill_id]}, format='json').status_code,
+            status.HTTP_200_OK,
+        )
+
+        detail = self.client.get(reverse('skill-detail', args=[skill_id]))
+        self.assertEqual(detail.data['employees_count'], 1)
+        self.assertEqual(detail.data['tasks_count'], 1)
+
+        # Rename skill
+        rename_res = self.client.patch(reverse('skill-detail', args=[skill_id]), {'name': 'Heavy Forklift'}, format='json')
+        self.assertEqual(rename_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(rename_res.data['name'], 'Heavy Forklift')
+
+        # Delete skill cleans M2M links
+        del_res = self.client.delete(reverse('skill-detail', args=[skill_id]))
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.emp.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(self.emp.skills.count(), 0)
+        self.assertEqual(task.skills.count(), 0)
+
+
+@FAST_HASHER
+class SeedDemoCommandTests(APITestCase):
+    def test_seed_demo_reset_preserves_superuser_is_idempotent_and_allows_login(self):
+        from django.core.management import call_command
+        from .models import JoinCode
+
+        admin_user = User.objects.create_superuser(
+            username='admin', email='admin@shiftwise.local', password='adminpass',
+            first_name='Site', last_name='Admin', date_of_birth=datetime.date(1985, 1, 1),
+        )
+        old_company = Company.objects.create(name='Old Scratch Co')
+        old_user = make_employee('old@example.com').user
+
+        call_command('seed_demo', '--reset')
+        # Running a second time without --reset must also remain clean and idempotent
+        call_command('seed_demo')
+
+        # Superuser preserved, old non-admin user & company removed
+        self.assertTrue(User.objects.filter(pk=admin_user.pk).exists())
+        self.assertFalse(User.objects.filter(pk=old_user.pk).exists())
+        self.assertFalse(Company.objects.filter(pk=old_company.pk).exists())
+
+        # Demo company, departments, skills, projects, tasks, codes, and shifts created
+        company = Company.objects.get(name='Northstar Retail & Logistics')
+        self.assertEqual(Department.objects.filter(company=company).count(), 3)
+        self.assertEqual(Skill.objects.filter(company=company).count(), 6)
+        self.assertEqual(Project.objects.filter(company=company).count(), 3)
+        self.assertEqual(Task.objects.filter(company=company).count(), 14)
+        self.assertGreaterEqual(EmployeeProfile.objects.filter(company=company, department__name='Operations').count(), 6)
+        self.assertGreaterEqual(Task.objects.filter(company=company, department__name='Operations').count(), 10)
+        self.assertGreater(Schedule.objects.filter(company=company).count(), 0)
+
+        emp_code = JoinCode.objects.get(company=company, role=EmployeeProfile.Role.EMPLOYEE, is_active=True)
+        mgr_code = JoinCode.objects.get(company=company, role=EmployeeProfile.Role.MANAGER, is_active=True)
+        self.assertRegex(emp_code.code, r'^[A-Z2-9]{4}-[A-Z2-9]{4}$')
+        self.assertRegex(mgr_code.code, r'^[A-Z2-9]{4}-[A-Z2-9]{4}$')
+
+        # Every seeded demo account can log in with the easy shared password
+        for email in [
+            'alice@demo.com', 'bob@demo.com', 'charlie@demo.com', 'diana@demo.com',
+            'evan@demo.com', 'fiona@demo.com', 'grace@demo.com', 'henry@demo.com',
+            'iris@demo.com', 'liam@demo.com', 'sam@demo.com', 'jordan@demo.com',
+        ]:
+            login_res = self.client.post(reverse('login_api'), {'email': email, 'password': 'demo123'}, format='json')
+            self.assertEqual(login_res.status_code, status.HTTP_200_OK, email)
+
+        # Sam (unjoined) can redeem the realistic employee invite code cleanly
+        self.client.force_authenticate(User.objects.get(email='sam@demo.com'))
+        join_res = self.client.post(reverse('join_company_api'), {'join_code': emp_code.code}, format='json')
+        self.assertEqual(join_res.status_code, status.HTTP_201_CREATED)
+
+
+
+
 
 
 
