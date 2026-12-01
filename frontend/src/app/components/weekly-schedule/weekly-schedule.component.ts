@@ -313,6 +313,7 @@ export class WeeklyScheduleComponent implements OnDestroy {
     this.scheduleSearch.set('');
     this.closePanel();
     this.reload();
+    if (this.canEdit) { this.loadStaffData(); }
   }
 
   get rangeLabel(): string { return formatWeekRange(this.monday); }

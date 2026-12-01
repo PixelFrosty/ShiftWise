@@ -26,68 +26,27 @@
 
   <!-- 1. Dedicated Filtering Line -->
   <div class="bg-white border border-slate-200 rounded-2xl p-3.5 mb-4 shadow-2xs flex flex-wrap items-center justify-between gap-3" data-testid="filtering-toolbar">
-    <!-- Department Multi-select Filtering -->
+    <!-- Department Dropdown Filtering -->
     <div class="flex flex-wrap items-center gap-2">
-      <div class="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase tracking-wider mr-1">
+      <label for="dept-select" class="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase tracking-wider mr-1">
         <svg class="w-4 h-4 text-brand-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 3c2.755 0 5.455.232 8.083.678.533.09.917.556.917 1.096v1.044a2.25 2.25 0 01-.659 1.591l-5.432 5.432a2.25 2.25 0 00-.659 1.591v2.927a2.25 2.25 0 01-1.244 2.013L9.75 21v-6.568a2.25 2.25 0 00-.659-1.591L3.659 7.41A2.25 2.25 0 013 5.818V4.774c0-.54.384-1.006.917-1.096A48.32 48.32 0 0112 3z"/>
         </svg>
-        <span>Departments:</span>
-      </div>
+        <span>Department:</span>
+      </label>
 
-      <!-- "All Departments" pill -->
-      <button type="button"
-              (click)="toggleDept(null)"
-              class="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
-              [class]="selectedDeptIds().length === 0 ? 'bg-brand-600 text-white shadow-xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'"
-              data-testid="dept-pill-all">
-        All
-      </button>
-
-      <!-- Department multi-select pills -->
-      @for (d of departments; track d.id) {
-        <button type="button"
-                (click)="toggleDept(d.id)"
-                class="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-all flex items-center gap-1.5"
-                [class]="isDeptSelected(d.id)
-                  ? 'bg-brand-600 text-white shadow-xs ring-1 ring-brand-700'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-transparent'"
-                [attr.data-testid]="'dept-pill-' + d.id"
-                [attr.aria-pressed]="isDeptSelected(d.id)">
-          @if (isDeptSelected(d.id)) {
-            <span class="text-[10px]">&#10003;</span>
-          }
-          <span>{{ d.name }}</span>
-          @if (isStaff && !runs(d.id)) {
-            <span class="text-[9px] opacity-75 font-normal">(view only)</span>
-          }
-          @if (!isStaff && d.id === homeId) {
-            <span class="text-[9px] opacity-75 font-normal">(home)</span>
-          }
-        </button>
-      }
-
-      @if (selectedDeptIds().length > 1) {
-        <span class="text-xs font-medium text-slate-500 bg-slate-100 rounded-lg px-2 py-1">
-          {{ selectedDeptIds().length }} selected
-        </span>
-      }
-
-      <!-- Select dropdown for quick selection / testing fallback -->
-      @if (departments.length > 0) {
-        <select id="dept-select"
-                [(ngModel)]="deptId"
-                (ngModelChange)="onDeptDropdownChange($event)"
-                name="deptSelect"
-                class="sr-only"
-                data-testid="dept-select"
-                aria-label="Department selection dropdown">
-          <option [ngValue]="null">All departments</option>
-          @for (d of departments; track d.id) {
-            <option [ngValue]="d.id">{{ d.name }}{{ isStaff && !runs(d.id) ? ' (view only)' : '' }}{{ !isStaff && d.id === homeId ? ' (home)' : '' }}</option>
-          }
-        </select>
-      }
+      <select id="dept-select"
+              [(ngModel)]="deptId"
+              (ngModelChange)="onDeptDropdownChange($event)"
+              name="deptSelect"
+              class="h-9 border border-slate-300 rounded-lg px-3 text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:ring-1 focus:ring-brand-500 min-w-[160px] cursor-pointer"
+              data-testid="dept-select"
+              aria-label="Department selection dropdown">
+        <option [ngValue]="null">All</option>
+        @for (d of departments; track d.id) {
+          <option [ngValue]="d.id">{{ d.name }}{{ isStaff && !runs(d.id) ? ' (view only)' : '' }}{{ !isStaff && d.id === homeId ? ' (home)' : '' }}</option>
+        }
+      </select>
     </div>
 
     <!-- Search Bar on dedicated filtering line -->

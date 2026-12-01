@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { ApiService, CompatibilityPair, Employee } from '../../core/api.service';
@@ -82,6 +82,28 @@ import { errorText } from '../../core/models';
         </div>
       }
 
+      <!-- Search Bar -->
+      <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-4">
+        <div class="flex flex-col sm:flex-row gap-3">
+          <input
+            type="text"
+            [ngModel]="searchQuery()"
+            (ngModelChange)="searchQuery.set($event)"
+            name="searchQuery"
+            placeholder="Search by employee name..."
+            class="form-input flex-1"
+            data-testid="compatibility-search" />
+          @if (searchQuery().trim()) {
+            <button
+              type="button"
+              (click)="searchQuery.set('')"
+              class="px-4 py-2 border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-lg text-sm font-medium transition cursor-pointer">
+              Clear
+            </button>
+          }
+        </div>
+      </div>
+
       <!-- Ratings List -->
       <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <table class="w-full text-sm text-left">
@@ -94,7 +116,7 @@ import { errorText } from '../../core/models';
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
-            @for (pair of pairs(); track pair.id) {
+            @for (pair of filteredPairs(); track pair.id) {
               <tr class="hover:bg-slate-50/50 transition">
                 <td class="px-6 py-4 font-semibold text-slate-800">
                   {{ pair.employee_a_name }}
@@ -122,7 +144,11 @@ import { errorText } from '../../core/models';
             } @empty {
               <tr>
                 <td colspan="4" class="px-6 py-12 text-center text-slate-500">
-                  No pairwise compatibility ratings found. Click <strong>+ Rate Pair</strong> to add one.
+                  @if (searchQuery().trim()) {
+                    No compatibility ratings match "{{ searchQuery().trim() }}".
+                  } @else {
+                    No pairwise compatibility ratings found. Click <strong>+ Rate Pair</strong> to add one.
+                  }
                 </td>
               </tr>
             }
@@ -136,6 +162,18 @@ export class CompatibilityComponent implements OnInit {
 
   pairs = signal<CompatibilityPair[]>([]);
   employees = signal<Employee[]>([]);
+  searchQuery = signal<string>('');
+  filteredPairs = computed(() => {
+    const query = this.searchQuery().trim().toLowerCase();
+    const list = this.pairs();
+    if (!query) {
+      return list;
+    }
+    return list.filter(pair =>
+      (pair.employee_a_name || '').toLowerCase().includes(query) ||
+      (pair.employee_b_name || '').toLowerCase().includes(query)
+    );
+  });
   errorMessage = signal<string>('');
   showForm = signal<boolean>(false);
   isEditing = false;
