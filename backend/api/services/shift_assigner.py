@@ -10,6 +10,7 @@ from ortools.sat.python import cp_model
 from ..models import (
     AvailabilitySlot,
     Company,
+    CompanyHours,
     CompatibilityScore,
     Department,
     EmployeeProfile,
@@ -66,21 +67,36 @@ class SmartShiftAssignerService:
         time_off_map: Dict[int, List[Tuple[datetime.date, datetime.date]]],
         slots_map: Dict[int, Dict[int, List[Tuple[datetime.time, datetime.time]]]],
         has_any_slots_map: Dict[int, bool],
+        unavailable_days_map: Dict[int, Set[int]],
+        company_hours_map: Dict[int, Tuple[Optional[datetime.time], Optional[datetime.time]]],
     ) -> bool:
-        """Checks if employee is available for the exact shift window."""
+        """Checks if employee is available for the shift window, clamped dynamically to company hours."""
         # 1. Approved time-off check
         for start_d, end_d in time_off_map.get(employee_id, []):
             if start_d <= shift_date <= end_d:
                 return False
 
-        # 2. Availability slots check
+        dow = shift_date.weekday()
+
+        # 2. Employee ticked unavailable weekday check
+        if dow in unavailable_days_map.get(employee_id, set()):
+            return False
+
+        # 3. Company operating hours check for this weekday
+        c_open, c_close = company_hours_map.get(dow, (None, None))
+        if c_open is None or c_close is None or c_close <= c_open:
+            return False
+        if start_time < c_open or end_time > c_close:
+            return False
+
+        # 4. Availability slots check (dynamically clamped to company hours)
         if has_any_slots_map.get(employee_id, False):
-            dow = shift_date.weekday()
             emp_dow_slots = slots_map.get(employee_id, {}).get(dow, [])
-            if not emp_dow_slots:
+            eff_slots = CompanyHours.clamp_slots(emp_dow_slots, c_open, c_close)
+            if not eff_slots:
                 return False
 
-            covered = any(st <= start_time and et >= end_time for st, et in emp_dow_slots)
+            covered = any(st <= start_time and et >= end_time for st, et in eff_slots)
             if not covered:
                 return False
 
@@ -135,6 +151,8 @@ class SmartShiftAssignerService:
         emp_by_id = {e.id: e for e in employees}
         emp_skills: Dict[int, Set[int]] = {e.id: {sk.id for sk in e.skills.all()} for e in employees}
         emp_max_hours: Dict[int, float] = {e.id: float(e.max_weekly_hours or 40.0) for e in employees}
+        unavailable_days_map: Dict[int, Set[int]] = {e.id: set(e.unavailable_days or []) for e in employees}
+        company_hours_map = CompanyHours.get_hours_map(self.company)
 
         # 3. Pre-fetch availability slots and time-off requests
         time_off_qs = TimeOffRequest.objects.filter(
@@ -217,9 +235,10 @@ class SmartShiftAssignerService:
                 if req_skills and not req_skills.issubset(emp_skills[e.id]):
                     continue
 
-                # Condition 2: Exact availability and no time-off
+                # Condition 2: Exact availability (clamped to company hours) and no time-off
                 if not self._is_employee_available(
-                    e.id, s.shift_date, s.start_time, s.end_time, time_off_map, slots_map, has_any_slots_map
+                    e.id, s.shift_date, s.start_time, s.end_time,
+                    time_off_map, slots_map, has_any_slots_map, unavailable_days_map, company_hours_map
                 ):
                     continue
 

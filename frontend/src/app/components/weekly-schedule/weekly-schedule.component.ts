@@ -2,10 +2,10 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Component, OnDestroy, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Subscription } from 'rxjs';
+import { Subscription, catchError, of } from 'rxjs';
 import { ApiService, AssignShiftDetail, AssignShiftsPayload, AssignShiftsResult, AutoScheduleResult, Employee, GenerateShiftsPayload, GenerateShiftsResult, PostReview, Publication, Shift, ShiftPerson, ShiftTemplate, TaskItem, TimeOff } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
-import { DepartmentRef, errorText } from '../../core/models';
+import { CompanyDayHours, DepartmentRef, errorText, normalizeCompanyHours } from '../../core/models';
 import { addDays, formatWeekRange, fromIso, mondayOf, toIso } from '../shared/week-utils';
 import { EmployeeDirectoryComponent } from '../employee-directory/employee-directory.component';
 
@@ -44,7 +44,7 @@ export function prettyTime(hhmm: string): string {
   return `${hour}${m ? ':' + String(m).padStart(2, '0') : ''} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
-export interface DayColumn { iso: string; short: string; long: string; num: number; today: boolean; }
+export interface DayColumn { iso: string; short: string; long: string; num: number; today: boolean; companyHours: CompanyDayHours; }
 
 export interface PlacedShift { shift: Shift; top: number; height: number; left: number; width: number; }
 
@@ -145,7 +145,6 @@ export class WeeklyScheduleComponent implements OnDestroy {
   newTemplate = { name: '', start_time: '09:00', end_time: '13:00', headcount: 1 };
   applyTemplateId: number | null = null;
   applyDays: boolean[] = [true, true, true, true, true, false, false];
-  hoursForm = { open_time: '08:00', close_time: '18:00' };
   templateMessage = '';
   shiftGenPrompt = false;
   shiftGenBusy = false;
@@ -196,6 +195,7 @@ export class WeeklyScheduleComponent implements OnDestroy {
   constructor(private route: ActivatedRoute) {
     const profile = this.auth.me()?.profile;
     if (profile) {
+      this.auth.loadMe().pipe(catchError(() => of(null))).subscribe();
       this.managedIds = new Set(profile.managed_departments.map(d => d.id));
       // Start on a department this person runs (their own if they run it), so the first view is one they can edit.
       // an employee can switch between their home department (first) and any extra ones they also work in
@@ -337,15 +337,69 @@ export class WeeklyScheduleComponent implements OnDestroy {
     return 'No shifts have been posted for this week yet.';
   }
 
-  get openTime(): string { return this.me?.profile?.company.open_time ?? '08:00'; }
-  get closeTime(): string { return this.me?.profile?.company.close_time ?? '18:00'; }
-  get coverageText(): string { return `${prettyTime(this.openTime)} – ${prettyTime(this.closeTime)}`; }
+  get companyHoursList(): CompanyDayHours[] {
+    return normalizeCompanyHours(this.auth.me()?.profile?.company);
+  }
+  get openDaysHours(): CompanyDayHours[] {
+    return this.companyHoursList.filter(h => !h.is_closed && h.open_time && h.close_time);
+  }
+  get openTime(): string {
+    const opens = this.openDaysHours.map(h => h.open_time!.slice(0, 5));
+    if (!opens.length) { return '08:00'; }
+    return opens.reduce((minT, t) => (toMinutes(t) < toMinutes(minT) ? t : minT), opens[0]);
+  }
+  get closeTime(): string {
+    const closes = this.openDaysHours.map(h => h.close_time!.slice(0, 5));
+    if (!closes.length) { return '18:00'; }
+    return closes.reduce((maxT, t) => (toMinutes(t) > toMinutes(maxT) ? t : maxT), closes[0]);
+  }
+  get coverageText(): string {
+    const open = this.openDaysHours;
+    if (!open.length) { return 'Closed all week'; }
+    const first = open[0];
+    const uniform = open.every(h => h.open_time === first.open_time && h.close_time === first.close_time);
+    if (uniform) {
+      return `${open.length === 7 ? 'Daily' : `${open.length} open days`} · ${prettyTime(first.open_time!)} – ${prettyTime(first.close_time!)}`;
+    }
+    return `${open.length} open days · ${prettyTime(this.openTime)} – ${prettyTime(this.closeTime)}`;
+  }
+
+  dayHoursShort(h: CompanyDayHours): string {
+    if (h.is_closed || !h.open_time || !h.close_time) { return 'Closed'; }
+    return `${prettyTime(h.open_time)} – ${prettyTime(h.close_time)}`;
+  }
+
+  closedTopHeightPx(h: CompanyDayHours): number {
+    if (h.is_closed || !h.open_time) { return 0; }
+    const diff = toMinutes(h.open_time) - this.gridStartMin;
+    return diff > 0 ? (diff / 60) * HOUR_PX : 0;
+  }
+
+  closedBottomTopPx(h: CompanyDayHours): number {
+    if (h.is_closed || !h.close_time) { return this.gridHeight; }
+    const cMin = Math.max(this.gridStartMin, toMinutes(h.close_time));
+    return ((cMin - this.gridStartMin) / 60) * HOUR_PX;
+  }
+
+  closedBottomHeightPx(h: CompanyDayHours): number {
+    if (h.is_closed || !h.close_time) { return 0; }
+    const diff = this.gridEndMin - toMinutes(h.close_time);
+    return diff > 0 ? (diff / 60) * HOUR_PX : 0;
+  }
+
+  get selectedAddDayHoursText(): string {
+    const iso = this.newShift.shift_date;
+    const col = this.days().find(d => d.iso === iso);
+    if (!col) { return this.coverageText; }
+    return `${col.long}: ${this.dayHoursShort(col.companyHours)}`;
+  }
 
   days = computed<DayColumn[]>(() => {
     const todayIso = toIso(new Date());
+    const perDay = normalizeCompanyHours(this.auth.me()?.profile?.company);
     return DAY_SHORT.map((short, i) => {
       const d = addDays(this.monday, i);
-      return { iso: toIso(d), short, long: DAY_LONG[i], num: d.getDate(), today: toIso(d) === todayIso };
+      return { iso: toIso(d), short, long: DAY_LONG[i], num: d.getDate(), today: toIso(d) === todayIso, companyHours: perDay[i] };
     });
   });
 
@@ -1357,16 +1411,7 @@ export class WeeklyScheduleComponent implements OnDestroy {
     });
   }
 
-  openHours(): void { this.panel = 'hours'; this.panelError = ''; this.hoursForm = { open_time: this.openTime, close_time: this.closeTime }; }
-
-  saveHours(): void {
-    if (this.busy) { return; }
-    this.busy = true;
-    this.api.setHours(this.hoursForm.open_time, this.hoursForm.close_time).subscribe({
-      next: () => { this.auth.loadMe().subscribe(() => { this.busy = false; this.closePanel(); this.reload(); }); },
-      error: err => this.fail(err)
-    });
-  }
+  openHours(): void { this.panel = 'hours'; this.panelError = ''; }
 
   // --- employees: give away / take / swap ---
   startRequest(kind: 'give' | 'take' | 'swap', person?: ShiftPerson): void {

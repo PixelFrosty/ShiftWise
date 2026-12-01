@@ -3,7 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, forkJoin, map } from 'rxjs';
 import { API_URL } from './api';
 import { AuthService } from './auth.service';
-import { DepartmentRef, Me, Role } from './models';
+import { DepartmentRef, Me, MyProfile, Role } from './models';
 
 export interface Department extends DepartmentRef { employee_count: number; managers: string[]; }
 
@@ -569,7 +569,14 @@ export class ApiService {
   }
 
   // hours of operation, shifts, templates, shift requests
-  setHours(open_time: string, close_time: string): Observable<{ open_time: string; close_time: string }> { return this.http.patch<{ open_time: string; close_time: string }>(`${API_URL}/company/`, { open_time, close_time }); }
+  setCompanyHours(
+    hours: { day_of_week: number; open_time: string | null; close_time: string | null; is_closed: boolean }[]
+  ): Observable<MyProfile['company']> {
+    return this.http.patch<MyProfile['company']>(`${API_URL}/company/`, { hours });
+  }
+  setHours(open_time: string, close_time: string): Observable<MyProfile['company']> {
+    return this.http.patch<MyProfile['company']>(`${API_URL}/company/`, { open_time, close_time });
+  }
 
   /** Without a department: every shift I may see that week (an employee's home and extra departments). */
   shifts(department: number | null, date_from: string, date_to: string): Observable<Shift[]> {

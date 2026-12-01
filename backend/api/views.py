@@ -18,6 +18,7 @@ from django.db.models import Count, Q
 from .models import (
     AvailabilitySlot,
     Company,
+    CompanyHours,
     CompatibilityScore,
     Department,
     EmployeeProfile,
@@ -661,6 +662,41 @@ class AvailabilitySlotViewSet(viewsets.ModelViewSet):
             qs = qs.filter(day_of_week=day)
         return qs
 
+    @action(detail=False, methods=['get', 'put'], url_path='days')
+    def days(self, request):
+        emp_id = request.query_params.get('employee')
+        prof = None
+        if emp_id and str(emp_id).isdigit():
+            prof = request.user.employee_profiles.filter(pk=int(emp_id)).first()
+            if not prof:
+                staff_prof = _staff_profile_for_company(request.user)
+                if staff_prof:
+                    prof = EmployeeProfile.objects.filter(pk=int(emp_id), company_id=staff_prof.company_id).first()
+        if not prof:
+            prof = request.user.employee_profiles.first()
+        if not prof:
+            raise serializers.ValidationError({'detail': 'No active employee profile found.'})
+
+        if request.method == 'GET':
+            return Response({
+                'employee': prof.id,
+                'unavailable_days': sorted({int(d) for d in (prof.unavailable_days or []) if 0 <= int(d) <= 6}),
+            })
+
+        raw_days = request.data.get('unavailable_days', [])
+        if not isinstance(raw_days, list):
+            raise serializers.ValidationError({'unavailable_days': 'Must be a list of weekday indices (0-6).'})
+        cleaned = []
+        for item in raw_days:
+            if isinstance(item, bool) or not isinstance(item, int) or item not in AvailabilitySlot.Day.values:
+                raise serializers.ValidationError({'unavailable_days': 'Each entry must be an integer from 0 (Monday) to 6 (Sunday).'})
+            if item not in cleaned:
+                cleaned.append(item)
+        cleaned.sort()
+        prof.unavailable_days = cleaned
+        prof.save(update_fields=['unavailable_days', 'modified_at'])
+        return Response({'employee': prof.id, 'unavailable_days': cleaned})
+
 
 class TimeOffRequestViewSet(viewsets.ModelViewSet):
     """
@@ -831,11 +867,11 @@ def _build_me_payload(user):
 
     company_data = None
     if profile and profile.company:
+        hours_payload = CompanyHours.serialize_company_hours(profile.company)
         company_data = {
             'id': profile.company.id,
             'name': profile.company.name,
-            'open_time': '08:00:00',
-            'close_time': '18:00:00',
+            **hours_payload,
         }
 
     department_data = None
@@ -1159,6 +1195,98 @@ def create_company(request):
             created_by=request.user,
         )
     return Response(_build_me_payload(request.user), status=status.HTTP_201_CREATED)
+
+
+def _parse_company_day_pair(day_label, raw_open, raw_close, is_closed):
+    if is_closed or (raw_open in (None, '') and raw_close in (None, '')):
+        return None, None
+    if raw_open in (None, '') or raw_close in (None, ''):
+        raise serializers.ValidationError({
+            'hours': f'{day_label}: both open_time and close_time are required when open.'
+        })
+    parsed_open = parse_time(str(raw_open))
+    parsed_close = parse_time(str(raw_close))
+    if not parsed_open or not parsed_close:
+        raise serializers.ValidationError({
+            'hours': f'{day_label}: invalid time format (use HH:MM or HH:MM:SS).'
+        })
+    if parsed_close <= parsed_open:
+        raise serializers.ValidationError({
+            'hours': f'{day_label}: close_time must be after open_time.'
+        })
+    return parsed_open, parsed_close
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def company_detail(request):
+    profile = request.user.employee_profiles.select_related('company').first()
+    if not profile or not profile.company:
+        return Response({'detail': 'No active company found for this user.'}, status=status.HTTP_404_NOT_FOUND)
+
+    company = profile.company
+    if request.method == 'GET':
+        return Response({
+            'id': company.id,
+            'name': company.name,
+            **CompanyHours.serialize_company_hours(company),
+        })
+
+    if profile.role != EmployeeProfile.Role.CEO:
+        raise PermissionDenied('Only the General Manager can update company operating hours.')
+
+    current_map = CompanyHours.get_hours_map(company)
+    ch = CompanyHours.objects.filter(company=company).first()
+    if not ch:
+        ch = CompanyHours(company=company)
+        for idx, prefix, _label in CompanyHours.DAY_FIELDS:
+            s_val, e_val = current_map[idx]
+            setattr(ch, f'{prefix}_start', s_val)
+            setattr(ch, f'{prefix}_end', e_val)
+
+    data = request.data or {}
+    day_lookup = {idx: (prefix, label) for idx, prefix, label in CompanyHours.DAY_FIELDS}
+
+    if 'hours' in data:
+        raw_hours = data.get('hours')
+        if not isinstance(raw_hours, list):
+            raise serializers.ValidationError({'hours': 'Must be a list of daily hour entries.'})
+        for entry in raw_hours:
+            if not isinstance(entry, dict):
+                raise serializers.ValidationError({'hours': 'Each day entry must be an object.'})
+            dow = entry.get('day_of_week')
+            if isinstance(dow, bool) or not isinstance(dow, int) or dow not in day_lookup:
+                raise serializers.ValidationError({'hours': 'day_of_week must be 0 (Monday) through 6 (Sunday).'})
+            prefix, label = day_lookup[dow]
+            is_closed = bool(entry.get('is_closed', False))
+            s_val, e_val = _parse_company_day_pair(
+                label, entry.get('open_time'), entry.get('close_time'), is_closed
+            )
+            setattr(ch, f'{prefix}_start', s_val)
+            setattr(ch, f'{prefix}_end', e_val)
+    elif 'open_time' in data or 'close_time' in data:
+        s_val, e_val = _parse_company_day_pair(
+            'Operating hours', data.get('open_time'), data.get('close_time'), False
+        )
+        for idx, prefix, _label in CompanyHours.DAY_FIELDS:
+            cur_s, cur_e = getattr(ch, f'{prefix}_start'), getattr(ch, f'{prefix}_end')
+            if cur_s is not None and cur_e is not None:
+                setattr(ch, f'{prefix}_start', s_val)
+                setattr(ch, f'{prefix}_end', e_val)
+    else:
+        for _idx, prefix, label in CompanyHours.DAY_FIELDS:
+            sk, ek = f'{prefix}_start', f'{prefix}_end'
+            if sk in data or ek in data:
+                s_val, e_val = _parse_company_day_pair(label, data.get(sk), data.get(ek), False)
+                setattr(ch, sk, s_val)
+                setattr(ch, ek, e_val)
+
+    ch.save()
+    return Response({
+        'id': company.id,
+        'name': company.name,
+        **CompanyHours.serialize_company_hours(company),
+    })
 
 
 @api_view(['GET'])

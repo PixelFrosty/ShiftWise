@@ -2326,6 +2326,136 @@ class ReusableJoinCodeApiTests(APITestCase):
         self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
 
 
+@FAST_HASHER
+class PerDayCompanyHoursAndAvailabilityTests(APITestCase):
+    def setUp(self):
+        self.ceo = make_employee('ceo_hours@example.com', first='Chief', last='Exec')
+        self.ceo.role = EmployeeProfile.Role.CEO
+        self.ceo.save(update_fields=['role'])
+        self.company = self.ceo.company
+        self.emp = make_employee('emp_hours@example.com', department=self.ceo.department, first='Ava', last='Worker')
+        self.week_start = datetime.date(2026, 11, 16)  # Monday
+
+    def test_company_hours_get_and_per_day_patch(self):
+        self.client.force_authenticate(self.emp.user)
+        # Default Mon-Fri 08:00-18:00, Sat-Sun closed returned in /api/company/ and /api/me/
+        res = self.client.get(reverse('company_api'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data['hours']), 7)
+        self.assertEqual(res.data['hours'][0]['open_time'], '08:00:00')
+        self.assertTrue(res.data['hours'][5]['is_closed'])
+
+        # Non-CEO cannot update hours
+        denied = self.client.patch(reverse('company_api'), {
+            'hours': [{'day_of_week': 0, 'open_time': '09:00', 'close_time': '17:00', 'is_closed': False}]
+        }, format='json')
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # CEO updates per-day hours (longer Monday, shorter Friday, open Saturday, closed Sunday)
+        self.client.force_authenticate(self.ceo.user)
+        bad = self.client.patch(reverse('company_api'), {
+            'hours': [{'day_of_week': 0, 'open_time': '17:00', 'close_time': '09:00', 'is_closed': False}]
+        }, format='json')
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        ok = self.client.patch(reverse('company_api'), {
+            'hours': [
+                {'day_of_week': 0, 'open_time': '07:30:00', 'close_time': '19:00:00', 'is_closed': False},
+                {'day_of_week': 4, 'open_time': '09:00:00', 'close_time': '15:00:00', 'is_closed': False},
+                {'day_of_week': 5, 'open_time': '10:00:00', 'close_time': '14:00:00', 'is_closed': False},
+                {'day_of_week': 6, 'open_time': None, 'close_time': None, 'is_closed': True},
+            ]
+        }, format='json')
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(ok.data['open_time'], '07:30:00')
+        self.assertEqual(ok.data['close_time'], '19:00:00')
+        self.assertEqual(ok.data['hours'][0]['open_time'], '07:30:00')
+        self.assertEqual(ok.data['hours'][4]['close_time'], '15:00:00')
+        self.assertFalse(ok.data['hours'][5]['is_closed'])
+        self.assertTrue(ok.data['hours'][6]['is_closed'])
+
+        # /api/me/ includes the exact same per-day schedule
+        me_res = self.client.get(reverse('me_api'))
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(me_res.data['profile']['company']['hours']), 7)
+        self.assertEqual(me_res.data['profile']['company']['hours'][5]['open_time'], '10:00:00')
+
+    def test_unrestricted_availability_dynamically_clamped_by_schedulers(self):
+        # Employee sets wide availability (06:00-21:00 on Monday, plus Sunday 09:00-17:00)
+        # even when Monday is 09:00-17:00 and Sunday is closed — API must NOT reject or delete them.
+        CompanyHours.objects.create(
+            company=self.company,
+            monday_start=datetime.time(9, 0), monday_end=datetime.time(17, 0),
+        )
+        self.client.force_authenticate(self.emp.user)
+        slot_mon = self.client.post(reverse('availability-list'), {
+            'employee': self.emp.pk, 'day_of_week': 0, 'start_time': '06:00', 'end_time': '21:00'
+        }, format='json')
+        self.assertEqual(slot_mon.status_code, status.HTTP_201_CREATED)
+
+        slot_sun = self.client.post(reverse('availability-list'), {
+            'employee': self.emp.pk, 'day_of_week': 6, 'start_time': '09:00', 'end_time': '17:00'
+        }, format='json')
+        self.assertEqual(slot_sun.status_code, status.HTTP_201_CREATED)
+
+        # Availability/days endpoint persists unavailable_days cleanly
+        put_days = self.client.put(reverse('availability-days'), {'unavailable_days': [1]}, format='json')
+        self.assertEqual(put_days.status_code, status.HTTP_200_OK)
+        self.assertEqual(put_days.data['unavailable_days'], [1])
+
+        # SmartShiftAssigner assigns Monday inside company hours (10:00-14:00 is inside clamped 09:00-17:00),
+        # but ignores Monday shift partially outside company hours (07:00-10:00) and Sunday (company closed).
+        ok_shift = Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Open Shift Mon',
+            shift_date=self.week_start, start_time=datetime.time(10, 0), end_time=datetime.time(14, 0),
+            employee=None, status=Schedule.Status.SCHEDULED,
+        )
+        early_shift = Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Early Pre-Open Mon',
+            shift_date=self.week_start, start_time=datetime.time(7, 0), end_time=datetime.time(10, 0),
+            employee=None, status=Schedule.Status.SCHEDULED,
+        )
+        sun_shift = Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Sunday Closed Shift',
+            shift_date=self.week_start + datetime.timedelta(days=6),
+            start_time=datetime.time(10, 0), end_time=datetime.time(14, 0),
+            employee=None, status=Schedule.Status.SCHEDULED,
+        )
+        from .services.shift_assigner import SmartShiftAssignerService
+        assigner = SmartShiftAssignerService(company=self.company, week_start=self.week_start, department=self.ceo.department)
+        assigner.assign()
+
+        ok_shift.refresh_from_db()
+        early_shift.refresh_from_db()
+        sun_shift.refresh_from_db()
+        self.assertIsNotNone(ok_shift.employee)
+        self.assertIsNone(early_shift.employee)
+        self.assertIsNone(sun_shift.employee)
+
+        # Verify ShiftGeneratorService clamps wide slots cleanly without rejecting them and skips unavailable_days
+        Task.objects.create(
+            company=self.company, department=self.ceo.department, name='Gen Clamped Mon Task',
+            is_recurring=False, required_people=1, duration_hours=4.0, employee=self.emp,
+            preferred_day=0, preferred_window=Task.PreferredWindow.BEGINNING_OF_DAY,
+        )
+        Task.objects.create(
+            company=self.company, department=self.ceo.department, name='Gen Unavail Tue Task',
+            is_recurring=False, required_people=1, duration_hours=4.0, employee=self.emp,
+            preferred_day=1, preferred_window=Task.PreferredWindow.BEGINNING_OF_DAY,
+        )
+        CompanyHours.objects.filter(company=self.company).update(
+            tuesday_start=datetime.time(9, 0), tuesday_end=datetime.time(17, 0)
+        )
+        Schedule.objects.filter(company=self.company).delete()
+        ShiftGeneratorService(company=self.company, week_start=self.week_start, department=self.ceo.department).generate()
+
+        mon_gen = Schedule.objects.get(task__name='Gen Clamped Mon Task')
+        tue_gen = Schedule.objects.get(task__name='Gen Unavail Tue Task')
+        self.assertEqual(mon_gen.employee, self.emp)
+        self.assertEqual(mon_gen.start_time, datetime.time(9, 0))
+        self.assertIsNone(tue_gen.employee)
+
+
 
 
 

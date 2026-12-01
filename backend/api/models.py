@@ -64,6 +64,7 @@ class EmployeeProfile(models.Model):
     productivity_score = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     pay_rate = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
     max_weekly_hours = models.DecimalField(max_digits=4, decimal_places=1, default=40.0, validators=[MinValueValidator(0.0)])
+    unavailable_days = models.JSONField(default=list, blank=True)
     skills = models.ManyToManyField('Skill', blank=True, related_name='employees')
     created_at = models.DateTimeField(auto_now_add=True)
     modified_at = models.DateTimeField(auto_now=True)
@@ -288,6 +289,16 @@ Tasks = Task
 
 
 class CompanyHours(models.Model):
+    DAY_FIELDS = (
+        (0, 'monday', 'Monday'),
+        (1, 'tuesday', 'Tuesday'),
+        (2, 'wednesday', 'Wednesday'),
+        (3, 'thursday', 'Thursday'),
+        (4, 'friday', 'Friday'),
+        (5, 'saturday', 'Saturday'),
+        (6, 'sunday', 'Sunday'),
+    )
+
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='company_hours')
     monday_start = models.TimeField(null=True, blank=True)
     monday_end = models.TimeField(null=True, blank=True)
@@ -306,6 +317,76 @@ class CompanyHours(models.Model):
 
     class Meta:
         verbose_name_plural = 'company hours'
+
+    @classmethod
+    def get_hours_map(cls, company):
+        """Return {0..6: (start_time, end_time)} for the company, defaulting to Mon-Fri 08:00-18:00."""
+        import datetime as _dt
+
+        ch = cls.objects.filter(company=company).first() if company else None
+        if not ch:
+            default_start = _dt.time(8, 0)
+            default_end = _dt.time(18, 0)
+            return {
+                0: (default_start, default_end),
+                1: (default_start, default_end),
+                2: (default_start, default_end),
+                3: (default_start, default_end),
+                4: (default_start, default_end),
+                5: (None, None),
+                6: (None, None),
+            }
+        return {
+            idx: (getattr(ch, f'{prefix}_start'), getattr(ch, f'{prefix}_end'))
+            for idx, prefix, _ in cls.DAY_FIELDS
+        }
+
+    @classmethod
+    def serialize_company_hours(cls, company):
+        """Return API-ready per-day hours list plus summary open_time/close_time span."""
+        hours_map = cls.get_hours_map(company)
+        days = []
+        open_starts = []
+        open_ends = []
+        for idx, _prefix, label in cls.DAY_FIELDS:
+            start_t, end_t = hours_map.get(idx, (None, None))
+            is_closed = start_t is None or end_t is None or end_t <= start_t
+            if is_closed:
+                days.append({
+                    'day_of_week': idx,
+                    'day_name': label,
+                    'open_time': None,
+                    'close_time': None,
+                    'is_closed': True,
+                })
+            else:
+                open_starts.append(start_t)
+                open_ends.append(end_t)
+                days.append({
+                    'day_of_week': idx,
+                    'day_name': label,
+                    'open_time': start_t.strftime('%H:%M:%S'),
+                    'close_time': end_t.strftime('%H:%M:%S'),
+                    'is_closed': False,
+                })
+        return {
+            'open_time': min(open_starts).strftime('%H:%M:%S') if open_starts else '08:00:00',
+            'close_time': max(open_ends).strftime('%H:%M:%S') if open_ends else '18:00:00',
+            'hours': days,
+        }
+
+    @staticmethod
+    def clamp_slots(slots, open_time, close_time):
+        """Clamp (start_time, end_time) intervals to [open_time, close_time]; return non-empty intervals."""
+        if open_time is None or close_time is None or close_time <= open_time:
+            return []
+        clamped = []
+        for st, et in slots:
+            eff_st = max(st, open_time)
+            eff_et = min(et, close_time)
+            if eff_et > eff_st:
+                clamped.append((eff_st, eff_et))
+        return clamped
 
     def __str__(self):
         return f'{self.company.name} Hours'

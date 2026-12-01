@@ -89,9 +89,7 @@
       <button type="button" (click)="openShiftGeneration()" class="h-9 px-4 rounded-lg border border-brand-600 text-brand-700 hover:bg-brand-50 text-sm font-semibold cursor-pointer" data-testid="shift-generation" title="Generate weekly shifts from tasks">Smart Shift Generation</button>
       <button type="button" (click)="openShiftAssignment()" class="h-9 px-4 rounded-lg border border-brand-600 text-brand-700 hover:bg-brand-50 text-sm font-semibold cursor-pointer" data-testid="shift-assignment" [attr.data-testid]="'auto-schedule'" title="Assign employees to open shift slots">Smart Shift Assignment</button>
       <button type="button" (click)="openTemplates()" class="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-800 cursor-pointer" data-testid="templates">Shift templates</button>
-      @if (isCeo) {
-        <button type="button" (click)="openHours()" class="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-800 cursor-pointer" data-testid="hours">Hours of operation</button>
-      }
+      <button type="button" (click)="openHours()" class="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-800 cursor-pointer" data-testid="hours">Hours of operation</button>
     </div>
 
     <!-- 3. Clear / Reset Actions (Dedicated Separate Line for Clarity) -->
@@ -476,12 +474,16 @@
       <span class="w-11 h-11 rounded-xl border-2 border-dashed border-slate-600 text-slate-700 flex items-center justify-center text-xl">+</span>
       <div><div class="text-sm text-slate-500">Open shifts</div><div class="text-2xl font-extrabold text-slate-900" data-testid="stat-open">{{ openSlots() }}</div></div>
     </div>
-    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm px-5 py-4 flex items-center gap-4">
+    <button type="button" (click)="openHours()" class="bg-white rounded-2xl border border-slate-200 hover:border-slate-300 shadow-sm px-5 py-4 flex items-center gap-4 text-left cursor-pointer" title="View per-day operating hours">
       <span class="w-11 h-11 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center">
         <img src="/icon_clock.png" alt="Coverage hours" class="w-6 h-6 object-contain" />
       </span>
-      <div><div class="text-sm text-slate-500">Coverage hours</div><div class="text-2xl font-extrabold text-slate-900" data-testid="stat-hours">{{ coverageText }}</div></div>
-    </div>
+      <div>
+        <div class="text-sm text-slate-500">Coverage hours</div>
+        <div class="text-lg font-extrabold text-slate-900" data-testid="stat-hours">{{ coverageText }}</div>
+        <div class="text-[11px] text-brand-700 font-medium">View daily schedule &rarr;</div>
+      </div>
+    </button>
     @if (!isStaff) {
       <div class="bg-white rounded-2xl border border-brand-300 shadow-sm px-5 py-4 flex items-center gap-4">
         <span class="w-11 h-11 rounded-xl bg-brand-600 text-white flex items-center justify-center">
@@ -920,8 +922,15 @@
         <div [class]="'grid gap-2 mb-2 ' + (collapsed() ? 'grid-cols-7' : 'grid-cols-[56px_repeat(7,1fr)]')">
           @if (!collapsed()) { <div></div> }
           @for (day of days(); track day.iso) {
-            <div class="rounded-xl py-2 text-center" [class.bg-brand-100]="day.today" [class.bg-slate-100]="!day.today" [attr.data-testid]="'day-' + day.iso">
+            <div class="rounded-xl py-2 px-1 text-center"
+                 [class]="day.today ? 'bg-brand-100' : (day.companyHours.is_closed ? 'bg-slate-200/70' : 'bg-slate-100')"
+                 [attr.data-testid]="'day-' + day.iso">
               <div class="text-xs font-semibold tracking-wider" [class.text-brand-700]="day.today" [class.text-slate-500]="!day.today">{{ day.short }} <span class="text-base font-extrabold" [class.text-brand-800]="day.today" [class.text-slate-900]="!day.today">{{ day.num }}</span></div>
+              <div class="text-[10px] font-semibold mt-0.5"
+                   [class]="day.companyHours.is_closed ? 'text-slate-500' : 'text-slate-600'"
+                   [attr.data-testid]="'day-hours-' + day.iso">
+                {{ dayHoursShort(day.companyHours) }}
+              </div>
               @if (collapsed() && hasShifts(day.iso)) {
                 <div class="mt-1 text-[11px] font-medium text-slate-700" data-testid="day-summary">
                   {{ scheduledOnDay(day.iso) }} scheduled@if (openOnDay(day.iso) > 0) { <span class="text-orange-700"> · {{ openOnDay(day.iso) }} open</span> }
@@ -948,8 +957,26 @@
             }
           </div>
           @for (day of days(); track day.iso) {
-            <div class="relative rounded-lg border border-slate-100" [class.bg-brand-50]="day.today" [class.bg-slate-50]="!day.today" [style.height.px]="gridHeight"
-                 [style.background-image]="'linear-gradient(to bottom, rgba(148,163,184,.25) 1px, transparent 1px)'" [style.background-size]="'100% ' + hourPx + 'px'">
+            <div class="relative rounded-lg border border-slate-100 overflow-hidden"
+                 [class]="day.today ? 'bg-brand-50' : (day.companyHours.is_closed ? 'bg-slate-200/55' : 'bg-slate-50')"
+                 [style.height.px]="gridHeight"
+                 [style.background-image]="'linear-gradient(to bottom, rgba(148,163,184,.25) 1px, transparent 1px)'"
+                 [style.background-size]="'100% ' + hourPx + 'px'">
+              @if (day.companyHours.is_closed) {
+                <div class="absolute inset-0 pointer-events-none flex items-center justify-center">
+                  <span class="text-[11px] font-bold uppercase tracking-widest text-slate-400/80 select-none">Closed</span>
+                </div>
+              } @else {
+                @if (closedTopHeightPx(day.companyHours) > 0) {
+                  <div class="absolute left-0 right-0 top-0 bg-slate-200/50 pointer-events-none border-b border-dashed border-slate-300/80"
+                       [style.height.px]="closedTopHeightPx(day.companyHours)"></div>
+                }
+                @if (closedBottomHeightPx(day.companyHours) > 0) {
+                  <div class="absolute left-0 right-0 bg-slate-200/50 pointer-events-none border-t border-dashed border-slate-300/80"
+                       [style.top.px]="closedBottomTopPx(day.companyHours)"
+                       [style.height.px]="closedBottomHeightPx(day.companyHours)"></div>
+                }
+              }
               @for (p of placed()[day.iso]; track p.shift.id) {
                 <div class="absolute p-0.5" [style.top.px]="p.top" [style.height.px]="p.height" [style.left.%]="p.left" [style.width.%]="p.width">
                   <button type="button" (click)="openShift(p.shift)" [class]="blockClass(p.shift)"
@@ -1273,7 +1300,7 @@
     <div class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/30 p-4" (click)="closePanel()">
       <form class="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-3" (click)="$event.stopPropagation()" (ngSubmit)="createShift()" data-testid="add-panel">
         <h2 class="text-lg font-bold text-slate-900">Add a schedule</h2>
-        <p class="text-xs text-slate-500">{{ deptName }} · hours of operation {{ coverageText }}</p>
+        <p class="text-xs text-slate-500">{{ deptName }} · {{ selectedAddDayHoursText }}</p>
         @if (panelError) { <div class="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-md text-sm" data-testid="panel-error">{{ panelError }}</div> }
 
         <div>
@@ -1410,22 +1437,36 @@
     </div>
   }
 
-  <!-- Hours of operation (General Manager) -->
+  <!-- Hours of operation (Read-only view in scheduler) -->
   @if (panel === 'hours') {
     <div class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/30 p-4" (click)="closePanel()">
-      <form class="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-3" (click)="$event.stopPropagation()" (ngSubmit)="saveHours()" data-testid="hours-panel">
-        <h2 class="text-lg font-bold text-slate-900">Hours of operation</h2>
-        <p class="text-xs text-slate-500">The same opening and closing time applies every day. Shifts must fall inside these hours.</p>
-        @if (panelError) { <div class="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-md text-sm" data-testid="panel-error">{{ panelError }}</div> }
-        <div class="grid grid-cols-2 gap-3">
-          <div><label class="block text-xs text-slate-600 mb-0.5">Opens</label><input type="time" [(ngModel)]="hoursForm.open_time" name="hOpen" class="w-full h-9 border border-slate-300 rounded-md px-2 text-sm" data-testid="h-open" /></div>
-          <div><label class="block text-xs text-slate-600 mb-0.5">Closes</label><input type="time" [(ngModel)]="hoursForm.close_time" name="hClose" class="w-full h-9 border border-slate-300 rounded-md px-2 text-sm" data-testid="h-close" /></div>
+      <div class="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4" (click)="$event.stopPropagation()" role="dialog" aria-label="Hours of operation" data-testid="hours-panel">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <h2 class="text-lg font-bold text-slate-900">Hours of operation</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Read-only view of company operating hours by day.</p>
+          </div>
+          <button type="button" (click)="closePanel()" class="text-2xl leading-none text-slate-400 hover:text-slate-700 cursor-pointer" aria-label="Close">&times;</button>
         </div>
-        <div class="flex justify-end gap-2">
-          <button type="button" (click)="closePanel()" class="px-4 h-9 rounded-md border border-slate-300 text-sm cursor-pointer">Cancel</button>
-          <button type="submit" [disabled]="busy" class="px-4 h-9 rounded-md bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-50" data-testid="h-save">Save</button>
+        <div class="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden" data-testid="readonly-company-hours">
+          @for (h of companyHoursList; track h.day_of_week) {
+            <div class="flex items-center justify-between px-3.5 py-2 text-sm" [class]="h.is_closed ? 'bg-slate-50 text-slate-400' : 'bg-white text-slate-800'">
+              <span class="font-semibold">{{ h.day_name }}</span>
+              <span class="font-medium">{{ dayHoursShort(h) }}</span>
+            </div>
+          }
         </div>
-      </form>
+        <div class="flex items-center justify-between gap-2 pt-1">
+          @if (isCeo) {
+            <a routerLink="/companies" (click)="closePanel()" class="text-xs font-semibold text-brand-600 hover:text-brand-800 hover:underline no-underline" data-testid="edit-hours-company-link">
+              Edit on Company page &rarr;
+            </a>
+          } @else {
+            <span></span>
+          }
+          <button type="button" (click)="closePanel()" class="px-4 h-9 rounded-md border border-slate-300 text-sm font-medium cursor-pointer">Close</button>
+        </div>
+      </div>
     </div>
   }
 

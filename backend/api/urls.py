@@ -24,6 +24,7 @@ urlpatterns = [
     path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh_api'),
     path('logout/', TokenBlacklistView.as_view(), name='logout_api'),
     path('me/', views.me, name='me_api'),
+    path('company/', views.company_detail, name='company_api'),
     path('me/join/', views.join_company, name='join_company_api'),
     path('me/leave/', views.leave_company, name='leave_company_api'),
     path('companies/', views.create_company, name='create_company_api'),
