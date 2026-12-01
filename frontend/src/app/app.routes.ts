@@ -7,7 +7,7 @@ import { EmployeeDirectoryComponent } from './components/employee-directory/empl
 import { EmployeeDeleteConfirmComponent } from './components/employee-delete-confirm/employee-delete-confirm.component';
 import { ScheduleCalendarComponent } from './components/schedule-calendar/schedule-calendar.component';
 import { WeeklyScheduleComponent } from './components/weekly-schedule/weekly-schedule.component';
-import { authGuard, roleGuard, signedInGuard } from './core/auth.guard';
+import { authGuard, noCompanyGuard, roleGuard, signedInGuard } from './core/auth.guard';
 import { JoinCompanyComponent } from './components/join-company/join-company.component';
 import { AccountComponent } from './components/account/account.component';
 import { NotificationsComponent } from './components/notifications/notifications.component';
@@ -36,9 +36,10 @@ export const routes: Routes = [
     { path: 'projects', canActivate: [authGuard], component: ProjectsComponent },
     { path: 'tasks', canActivate: [authGuard], component: TasksComponent },
     { path: 'companies', canActivate: [authGuard], component: CompaniesComponent },
+    { path: 'company', canActivate: [authGuard], component: CompaniesComponent },
     { path: 'time-off', canActivate: [authGuard], component: TimeOffComponent },
     { path: 'notifications', canActivate: [authGuard], component: NotificationsComponent },
-    { path: 'join-company', canActivate: [signedInGuard], component: JoinCompanyComponent },
+    { path: 'join-company', canActivate: [noCompanyGuard], component: JoinCompanyComponent },
     { path: 'account', canActivate: [signedInGuard], component: AccountComponent },
     { path: 'schedules', canActivate: [authGuard], component: ScheduleCalendarComponent },
     { path: 'schedules/week/:start', canActivate: [authGuard], component: WeeklyScheduleComponent },

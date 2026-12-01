@@ -13,13 +13,8 @@ import { Me, errorText, roleLabel } from '../../core/models';
     <div class="max-w-4xl mx-auto py-6">
       <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div>
-          <h1 class="text-2xl font-bold text-slate-900">Company Management</h1>
-          <p class="text-sm text-slate-500 mt-1">Manage the company you are in, view departments, and adjust operating hours.</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <a routerLink="/join-company" class="px-4 py-2 border border-brand-600 text-brand-700 hover:bg-brand-50 rounded-lg text-sm font-semibold transition no-underline">
-            + Join / Create Company
-          </a>
+          <h1 class="text-2xl font-bold text-slate-900">Company</h1>
+          <p class="text-sm text-slate-500 mt-1">Manage your company, view departments, and adjust operating hours.</p>
         </div>
       </div>
 
@@ -39,7 +34,7 @@ import { Me, errorText, roleLabel } from '../../core/models';
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 mb-6">
           <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
             <div>
-              <span class="text-xs uppercase tracking-wider font-bold text-brand-600 bg-brand-50 px-2.5 py-1 rounded-full">Active Organization</span>
+              <span class="text-xs uppercase tracking-wider font-bold text-brand-600 bg-brand-50 px-2.5 py-1 rounded-full">Your Company</span>
               <h2 class="text-2xl font-bold text-slate-900 mt-2">{{ company.name }}</h2>
               <p class="text-xs text-slate-400 mt-0.5">Company ID: #{{ company.id }}</p>
             </div>
