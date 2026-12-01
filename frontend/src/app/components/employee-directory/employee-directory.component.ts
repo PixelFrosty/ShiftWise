@@ -1,8 +1,9 @@
 import { Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { ApiService, Employee as ApiEmployee, Shift } from '../../core/api.service';
-import { errorText } from '../../core/models';
+import { ApiService, Employee as ApiEmployee, JoinCode, JoinRequestItem, Shift } from '../../core/api.service';
+import { AuthService } from '../../core/auth.service';
+import { Role, errorText } from '../../core/models';
 
 export interface Department {
   id: number;
@@ -41,6 +42,13 @@ export interface AddEmployeeForm {
   payRate: number | null;
 }
 
+export interface PendingPlacementForm {
+  departmentId: number;
+  role: 'employee' | 'manager';
+  position: string;
+  payRate: number | null;
+}
+
 @Component({
   selector: 'app-employee-directory',
   standalone: true,
@@ -50,10 +58,14 @@ export interface AddEmployeeForm {
 })
 export class EmployeeDirectoryComponent implements OnInit {
   private api = inject(ApiService);
+  private auth = inject(AuthService);
 
   @Input() currentShift: Shift | null = null;
   @Input() modalOnly = false;
   @Output() employeeAdded = new EventEmitter<any>();
+
+  departments: Department[] = [];
+  employees: Employee[] = [];
 
   searchQuery = '';
   selectedDeptId = '';
@@ -69,13 +81,36 @@ export class EmployeeDirectoryComponent implements OnInit {
   editingEmployee: EditEmployeeForm | null = null;
   isSavingEdit = false;
 
-  departments: Department[] = [];
-  employees: Employee[] = [];
-
-  // Add modal state
+  // Add modal state (used by modalOnly scheduler shortcut)
   isAddModalOpen = false;
   isAdding = false;
   newEmployee: AddEmployeeForm = this.getInitialAddForm();
+
+  // Invite code modal state
+  isInviteModalOpen = false;
+  inviteRole: 'employee' | 'manager' = 'employee';
+  inviteCodes: JoinCode[] = [];
+  isInviteLoading = false;
+  inviteError = '';
+  copiedCodeId: number | null = null;
+  confirmRegenerateId: number | null = null;
+
+  // Pending join requests state
+  pendingRequests: JoinRequestItem[] = [];
+  placementForms: Record<number, PendingPlacementForm> = {};
+  resolvingRequestId: number | null = null;
+
+  get isCeo(): boolean {
+    return this.auth.role === 'ceo';
+  }
+
+  get activeInviteCode(): JoinCode | null {
+    return this.inviteCodes.find(c => c.is_active && c.role === this.inviteRole) ?? null;
+  }
+
+  get inactiveInviteCodes(): JoinCode[] {
+    return this.inviteCodes.filter(c => !c.is_active);
+  }
 
   ngOnInit(): void {
     this.api.departments().subscribe({
@@ -84,6 +119,7 @@ export class EmployeeDirectoryComponent implements OnInit {
         if (!this.newEmployee.departmentId && this.departments.length) {
           this.newEmployee.departmentId = this.departments[0].id;
         }
+        this.seedPlacementDefaults();
       },
       error: err => {
         this.errorMessage = errorText(err, 'Failed to load departments.');
@@ -91,6 +127,9 @@ export class EmployeeDirectoryComponent implements OnInit {
     });
 
     this.loadEmployees();
+    if (!this.modalOnly) {
+      this.loadPendingRequests();
+    }
   }
 
   private loadEmployees(): void {
@@ -105,6 +144,32 @@ export class EmployeeDirectoryComponent implements OnInit {
         this.isLoading = false;
       }
     });
+  }
+
+  private loadPendingRequests(): void {
+    this.api.joinRequests('pending').subscribe({
+      next: list => {
+        this.pendingRequests = list || [];
+        this.seedPlacementDefaults();
+      },
+      error: () => {}
+    });
+  }
+
+  private seedPlacementDefaults(): void {
+    const defaultDeptId = this.departments[0]?.id ?? 0;
+    for (const req of this.pendingRequests) {
+      if (!this.placementForms[req.id]) {
+        this.placementForms[req.id] = {
+          departmentId: defaultDeptId,
+          role: (this.isCeo && req.requested_role === 'manager') ? 'manager' : 'employee',
+          position: '',
+          payRate: null
+        };
+      } else if (!this.placementForms[req.id].departmentId && defaultDeptId) {
+        this.placementForms[req.id].departmentId = defaultDeptId;
+      }
+    }
   }
 
   private toUiEmployee(e: ApiEmployee): Employee {
@@ -196,6 +261,167 @@ export class EmployeeDirectoryComponent implements OnInit {
     return '$' + rate.toFixed(2) + '/hr';
   }
 
+  // Invite Code modal methods
+  openInviteModal(): void {
+    this.inviteRole = 'employee';
+    this.inviteError = '';
+    this.copiedCodeId = null;
+    this.confirmRegenerateId = null;
+    this.isInviteModalOpen = true;
+    this.loadAndEnsureInviteCode(true);
+  }
+
+  closeInviteModal(): void {
+    if (this.isInviteLoading) return;
+    this.isInviteModalOpen = false;
+    this.confirmRegenerateId = null;
+    this.inviteError = '';
+  }
+
+  switchInviteRole(role: 'employee' | 'manager'): void {
+    if (this.inviteRole === role) return;
+    this.inviteRole = role;
+    this.confirmRegenerateId = null;
+    this.copiedCodeId = null;
+    if (!this.activeInviteCode) {
+      this.ensureInviteCode(role);
+    }
+  }
+
+  private loadAndEnsureInviteCode(ensureIfMissing: boolean): void {
+    this.isInviteLoading = true;
+    this.inviteError = '';
+    this.api.codes().subscribe({
+      next: list => {
+        this.inviteCodes = list || [];
+        if (ensureIfMissing && !this.activeInviteCode) {
+          this.ensureInviteCode(this.inviteRole);
+        } else {
+          this.isInviteLoading = false;
+        }
+      },
+      error: err => {
+        this.inviteError = errorText(err, 'Failed to load invite codes.');
+        this.isInviteLoading = false;
+      }
+    });
+  }
+
+  ensureInviteCode(role: 'employee' | 'manager' = this.inviteRole): void {
+    this.isInviteLoading = true;
+    this.inviteError = '';
+    this.api.ensureCode(role).subscribe({
+      next: code => {
+        this.upsertCode(code);
+        this.isInviteLoading = false;
+      },
+      error: err => {
+        this.inviteError = errorText(err, 'Failed to generate invite code.');
+        this.isInviteLoading = false;
+      }
+    });
+  }
+
+  regenerateInviteCode(code: JoinCode): void {
+    this.isInviteLoading = true;
+    this.inviteError = '';
+    this.confirmRegenerateId = null;
+    this.api.regenerateCode(code.id).subscribe({
+      next: fresh => {
+        this.inviteCodes = this.inviteCodes.map(c =>
+          c.role === fresh.role && c.is_active ? { ...c, is_active: false } : c
+        );
+        this.upsertCode(fresh);
+        this.copiedCodeId = null;
+        this.isInviteLoading = false;
+      },
+      error: err => {
+        this.inviteError = errorText(err, 'Failed to regenerate code.');
+        this.isInviteLoading = false;
+      }
+    });
+  }
+
+  revokeInviteCode(code: JoinCode): void {
+    this.isInviteLoading = true;
+    this.inviteError = '';
+    this.confirmRegenerateId = null;
+    this.api.revokeCode(code.id).subscribe({
+      next: () => {
+        this.inviteCodes = this.inviteCodes.map(c => c.id === code.id ? { ...c, is_active: false } : c);
+        this.isInviteLoading = false;
+      },
+      error: err => {
+        this.inviteError = errorText(err, 'Failed to revoke code.');
+        this.isInviteLoading = false;
+      }
+    });
+  }
+
+  copyInviteCode(code: JoinCode): void {
+    try {
+      navigator.clipboard.writeText(code.code).then(
+        () => { this.copiedCodeId = code.id; },
+        () => undefined
+      );
+    } catch { /* clipboard unavailable */ }
+  }
+
+  private upsertCode(code: JoinCode): void {
+    const idx = this.inviteCodes.findIndex(c => c.id === code.id);
+    if (idx >= 0) {
+      this.inviteCodes[idx] = code;
+      this.inviteCodes = [...this.inviteCodes];
+    } else {
+      this.inviteCodes = [code, ...this.inviteCodes];
+    }
+  }
+
+  // Pending Join Request placement methods
+  acceptPendingRequest(req: JoinRequestItem): void {
+    const form = this.placementForms[req.id];
+    if (!form || !form.departmentId) {
+      this.errorMessage = 'Please select a department before approving.';
+      return;
+    }
+    this.resolvingRequestId = req.id;
+    this.errorMessage = '';
+
+    this.api.acceptJoinRequest(req.id, {
+      department: Number(form.departmentId),
+      role: (this.isCeo ? form.role : 'employee') as Role,
+      position: form.position.trim(),
+      pay_rate: form.payRate !== null && form.payRate !== undefined ? Number(form.payRate) : null
+    }).subscribe({
+      next: createdEmp => {
+        this.employees = [this.toUiEmployee(createdEmp), ...this.employees];
+        this.pendingRequests = this.pendingRequests.filter(r => r.id !== req.id);
+        delete this.placementForms[req.id];
+        this.resolvingRequestId = null;
+      },
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to approve request.');
+        this.resolvingRequestId = null;
+      }
+    });
+  }
+
+  declinePendingRequest(req: JoinRequestItem): void {
+    this.resolvingRequestId = req.id;
+    this.errorMessage = '';
+    this.api.declineJoinRequest(req.id).subscribe({
+      next: () => {
+        this.pendingRequests = this.pendingRequests.filter(r => r.id !== req.id);
+        delete this.placementForms[req.id];
+        this.resolvingRequestId = null;
+      },
+      error: err => {
+        this.errorMessage = errorText(err, 'Failed to decline request.');
+        this.resolvingRequestId = null;
+      }
+    });
+  }
+
   // Delete modal methods
   openDeleteModal(emp: Employee): void {
     this.employeeToDelete = emp;
@@ -281,7 +507,7 @@ export class EmployeeDirectoryComponent implements OnInit {
     });
   }
 
-  // Add modal methods
+  // Add modal methods (for modalOnly scheduler shortcut)
   openAddModal(): void {
     this.errorMessage = '';
     this.newEmployee = this.getInitialAddForm();

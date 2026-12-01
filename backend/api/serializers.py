@@ -8,6 +8,8 @@ from .models import (
     CompatibilityScore,
     Department,
     EmployeeProfile,
+    JoinCode,
+    JoinRequest,
     Project,
     Schedule,
     Skill,
@@ -590,6 +592,57 @@ class GenerateShiftsSerializer(serializers.Serializer):
         return attrs
 
 
+class JoinCodeSerializer(serializers.ModelSerializer):
+    uses_count = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = JoinCode
+        fields = [
+            'id', 'company', 'code', 'role', 'is_active',
+            'uses_count', 'created_by', 'created_by_name', 'created_at'
+        ]
+        read_only_fields = ['id', 'company', 'code', 'created_by', 'created_at']
+
+    def get_uses_count(self, obj):
+        annotated = getattr(obj, 'uses_count_val', None)
+        if annotated is not None:
+            return annotated
+        return obj.requests.values('user_id').distinct().count()
+
+    def get_created_by_name(self, obj):
+        if not obj.created_by:
+            return None
+        return obj.created_by.get_full_name() or obj.created_by.email
+
+
+class JoinRequestSerializer(serializers.ModelSerializer):
+    user_name = serializers.SerializerMethodField()
+    user_email = serializers.EmailField(source='user.email', read_only=True)
+    company_name = serializers.CharField(source='company.name', read_only=True)
+    code_value = serializers.SerializerMethodField()
+    requested_role = serializers.SerializerMethodField()
+
+    class Meta:
+        model = JoinRequest
+        fields = [
+            'id', 'user', 'user_name', 'user_email', 'company', 'company_name',
+            'join_code', 'code_value', 'requested_role', 'status',
+            'reviewed_by', 'created_at', 'resolved_at'
+        ]
+        read_only_fields = fields
+
+    def get_user_name(self, obj):
+        return obj.user.get_full_name() or obj.user.email
+
+    def get_code_value(self, obj):
+        return obj.join_code.code if obj.join_code else None
+
+    def get_requested_role(self, obj):
+        return obj.join_code.role if obj.join_code else EmployeeProfile.Role.EMPLOYEE
+
+
+
 class AssignShiftsSerializer(serializers.Serializer):
     company_id = serializers.IntegerField(required=False, allow_null=True, default=None)
     week_start = serializers.DateField(required=True)
@@ -633,3 +686,54 @@ class AssignShiftsSerializer(serializers.Serializer):
                     {'department_id': 'Department does not exist or does not belong to this company.'}
                 )
         return attrs
+
+
+class JoinCodeSerializer(serializers.ModelSerializer):
+    uses_count = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = JoinCode
+        fields = [
+            'id', 'company', 'code', 'role', 'is_active',
+            'uses_count', 'created_by', 'created_by_name', 'created_at'
+        ]
+        read_only_fields = ['id', 'company', 'code', 'created_by', 'created_at']
+
+    def get_uses_count(self, obj):
+        annotated = getattr(obj, 'uses_count_val', None)
+        if annotated is not None:
+            return annotated
+        return obj.requests.values('user_id').distinct().count()
+
+    def get_created_by_name(self, obj):
+        if not obj.created_by:
+            return None
+        return obj.created_by.get_full_name() or obj.created_by.email
+
+
+class JoinRequestSerializer(serializers.ModelSerializer):
+    user_name = serializers.SerializerMethodField()
+    user_email = serializers.EmailField(source='user.email', read_only=True)
+    company_name = serializers.CharField(source='company.name', read_only=True)
+    code_value = serializers.SerializerMethodField()
+    requested_role = serializers.SerializerMethodField()
+
+    class Meta:
+        model = JoinRequest
+        fields = [
+            'id', 'user', 'user_name', 'user_email', 'company', 'company_name',
+            'join_code', 'code_value', 'requested_role', 'status',
+            'reviewed_by', 'created_at', 'resolved_at'
+        ]
+        read_only_fields = fields
+
+    def get_user_name(self, obj):
+        return obj.user.get_full_name() or obj.user.email
+
+    def get_code_value(self, obj):
+        return obj.join_code.code if obj.join_code else None
+
+    def get_requested_role(self, obj):
+        return obj.join_code.role if obj.join_code else EmployeeProfile.Role.EMPLOYEE
+

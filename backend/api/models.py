@@ -335,3 +335,62 @@ class SchedulePublication(models.Model):
         status_str = 'Published' if self.published else 'Draft'
         return f"{self.company.name} - {dept_str} - Week of {self.week_start} ({status_str})"
 
+
+class JoinCode(models.Model):
+    """Reusable company invite code that puts redeeming users into a pending JoinRequest queue."""
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='join_codes')
+    code = models.CharField(max_length=20, unique=True)
+    role = models.CharField(
+        max_length=10,
+        choices=[
+            (EmployeeProfile.Role.EMPLOYEE, 'Employee'),
+            (EmployeeProfile.Role.MANAGER, 'Manager'),
+        ],
+        default=EmployeeProfile.Role.EMPLOYEE,
+    )
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_join_codes'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-is_active', '-created_at', '-id']
+
+    def __str__(self):
+        return f'{self.code} ({self.company.name} - {self.role})'
+
+
+class JoinRequest(models.Model):
+    """Pending request for a user who redeemed a JoinCode and awaits department placement."""
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        ACCEPTED = 'accepted', 'Accepted'
+        DECLINED = 'declined', 'Declined'
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='join_requests')
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='join_requests')
+    join_code = models.ForeignKey(
+        JoinCode, on_delete=models.SET_NULL, null=True, blank=True, related_name='requests'
+    )
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    reviewed_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_join_requests'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'company'],
+                condition=models.Q(status='pending'),
+                name='unique_pending_join_request',
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.user.email} -> {self.company.name} ({self.status})'
+
+

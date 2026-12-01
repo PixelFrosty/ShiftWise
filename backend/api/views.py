@@ -2,6 +2,7 @@
 
 
 from datetime import date, datetime, time, timedelta
+import secrets
 from django.utils import timezone
 import sys
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -10,15 +11,18 @@ from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date, parse_time
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from django.db.models import Q
+from django.db.models import Count, Q
 from .models import (
     AvailabilitySlot,
     Company,
     CompatibilityScore,
     Department,
     EmployeeProfile,
+    JoinCode,
+    JoinRequest,
     Project,
     Schedule,
     Skill,
@@ -34,6 +38,8 @@ from .serializers import (
     DepartmentSerializer,
     EmployeeProfileSerializer,
     GenerateShiftsSerializer,
+    JoinCodeSerializer,
+    JoinRequestSerializer,
     ProjectSerializer,
     ScheduleSerializer,
     SkillSerializer,
@@ -792,16 +798,32 @@ class EmployeeProfileViewSet(viewsets.ModelViewSet):
         return qs
 
 
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def me(request):
-    user = request.user
-    profile = None
-    if user and user.is_authenticated:
-        profile = getattr(user, 'employee_profile', None) or user.employee_profiles.select_related('company', 'department').first()
+_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
+
+def _generate_unique_join_code():
+    for _ in range(20):
+        part1 = ''.join(secrets.choice(_CODE_ALPHABET) for _ in range(4))
+        part2 = ''.join(secrets.choice(_CODE_ALPHABET) for _ in range(4))
+        candidate = f'{part1}-{part2}'
+        if not JoinCode.objects.filter(code=candidate).exists():
+            return candidate
+    raise RuntimeError('Unable to generate unique join code.')
+
+
+def _staff_profile_for_company(user, company_id=None):
     if not user or not user.is_authenticated:
-        return Response({'detail': 'Authentication credentials were not provided.'}, status=status.HTTP_401_UNAUTHORIZED)
+        return None
+    qs = user.employee_profiles.select_related('company', 'department').filter(
+        role__in=[EmployeeProfile.Role.CEO, EmployeeProfile.Role.MANAGER]
+    )
+    if company_id is not None:
+        qs = qs.filter(company_id=company_id)
+    return qs.first()
+
+
+def _build_me_payload(user):
+    profile = user.employee_profiles.select_related('company', 'department').first()
 
     company_data = None
     if profile and profile.company:
@@ -836,15 +858,303 @@ def me(request):
         'can_edit_schedule': can_edit,
     } if profile else None
 
-    return Response({
+    pending_req = JoinRequest.objects.filter(
+        user=user, status=JoinRequest.Status.PENDING
+    ).select_related('company', 'join_code').first()
+    pending_data = {
+        'id': pending_req.id,
+        'company': pending_req.company_id,
+        'company_name': pending_req.company.name,
+        'code_value': pending_req.join_code.code if pending_req.join_code else None,
+        'requested_role': pending_req.join_code.role if pending_req.join_code else EmployeeProfile.Role.EMPLOYEE,
+        'status': pending_req.status,
+        'created_at': pending_req.created_at.isoformat(),
+    } if pending_req else None
+
+    return {
         'id': user.id,
         'email': user.email,
         'username': user.username,
         'first_name': user.first_name,
         'last_name': user.last_name,
         'profile': profile_data,
+        'pending_join_request': pending_data,
         'unread_notifications': 0
-    })
+    }
+
+
+class JoinCodeViewSet(viewsets.ModelViewSet):
+    """
+    Reusable company invite codes for CEOs and managers.
+    GET /api/join-codes/ -> active/historical codes for the company (with uses_count).
+    POST /api/join-codes/ or POST /api/join-codes/ensure/ -> returns active code or creates one.
+    POST /api/join-codes/{id}/regenerate/ -> deactivates old code and mints a fresh one.
+    DELETE /api/join-codes/{id}/ -> deactivates the code (keeps historical usage count).
+    """
+    serializer_class = JoinCodeSerializer
+    http_method_names = ['get', 'post', 'delete', 'head', 'options']
+
+    def _resolve_staff(self):
+        company_param = self.request.query_params.get('company') or self.request.data.get('company')
+        company_id = int(company_param) if company_param is not None and str(company_param).isdigit() else None
+        prof = _staff_profile_for_company(self.request.user, company_id=company_id)
+        if not prof:
+            raise PermissionDenied('Only managers or the General Manager can manage invite codes.')
+        return prof
+
+    def get_queryset(self):
+        prof = self._resolve_staff()
+        qs = JoinCode.objects.filter(company_id=prof.company_id).select_related('created_by').annotate(
+            uses_count_val=Count('requests__user', distinct=True)
+        )
+        if 'is_active' in self.request.query_params:
+            qs = qs.filter(is_active=bool_param(self.request.query_params, 'is_active'))
+        return qs
+
+    def _validate_role(self, prof, role):
+        if role not in (EmployeeProfile.Role.EMPLOYEE, EmployeeProfile.Role.MANAGER):
+            raise serializers.ValidationError({'role': 'Role must be employee or manager.'})
+        if role == EmployeeProfile.Role.MANAGER and prof.role != EmployeeProfile.Role.CEO:
+            raise PermissionDenied('Only the General Manager can manage manager invite codes.')
+
+    def _get_or_create_code(self, prof, role, regenerate=False):
+        with transaction.atomic():
+            if not regenerate:
+                existing = JoinCode.objects.filter(
+                    company=prof.company, role=role, is_active=True
+                ).annotate(uses_count_val=Count('requests__user', distinct=True)).first()
+                if existing:
+                    return existing, False
+            JoinCode.objects.filter(company=prof.company, role=role, is_active=True).update(is_active=False)
+            created = JoinCode.objects.create(
+                company=prof.company,
+                code=_generate_unique_join_code(),
+                role=role,
+                is_active=True,
+                created_by=self.request.user,
+            )
+            created.uses_count_val = 0
+            return created, True
+
+    def create(self, request, *args, **kwargs):
+        prof = self._resolve_staff()
+        role = request.data.get('role') or EmployeeProfile.Role.EMPLOYEE
+        self._validate_role(prof, role)
+        regenerate = bool(request.data.get('regenerate', False))
+        code_obj, created = self._get_or_create_code(prof, role, regenerate=regenerate)
+        serializer = self.get_serializer(code_obj)
+        return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='ensure')
+    def ensure(self, request):
+        prof = self._resolve_staff()
+        role = request.data.get('role') or EmployeeProfile.Role.EMPLOYEE
+        self._validate_role(prof, role)
+        code_obj, created = self._get_or_create_code(prof, role, regenerate=False)
+        serializer = self.get_serializer(code_obj)
+        return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='regenerate')
+    def regenerate(self, request, pk=None):
+        code_obj = self.get_object()
+        prof = self._resolve_staff()
+        if code_obj.company_id != prof.company_id:
+            raise PermissionDenied('Cannot regenerate code for another company.')
+        self._validate_role(prof, code_obj.role)
+        new_code, _ = self._get_or_create_code(prof, code_obj.role, regenerate=True)
+        return Response(self.get_serializer(new_code).data, status=status.HTTP_201_CREATED)
+
+    def perform_destroy(self, instance):
+        prof = self._resolve_staff()
+        if instance.company_id != prof.company_id:
+            raise PermissionDenied('Cannot revoke code for another company.')
+        self._validate_role(prof, instance.role)
+        instance.is_active = False
+        instance.save(update_fields=['is_active'])
+
+
+class JoinRequestViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Pending/historical company join requests created when users redeem a JoinCode.
+    Staff can list, accept (assigning a department), or decline requests; requesters can withdraw.
+    """
+    serializer_class = JoinRequestSerializer
+
+    def get_queryset(self):
+        params = self.request.query_params
+        company_param = params.get('company')
+        company_id = int_param(params, 'company') if company_param is not None else None
+        staff_prof = _staff_profile_for_company(self.request.user, company_id=company_id)
+
+        qs = JoinRequest.objects.select_related('user', 'company', 'join_code', 'reviewed_by')
+        if staff_prof:
+            qs = qs.filter(company_id=staff_prof.company_id)
+        else:
+            qs = qs.filter(user=self.request.user)
+            if company_id is not None:
+                qs = qs.filter(company_id=company_id)
+
+        if 'status' in params:
+            qs = qs.filter(status=choice_param(params, 'status', JoinRequest.Status.values))
+        return qs
+
+    @action(detail=True, methods=['post'], url_path='accept')
+    def accept(self, request, pk=None):
+        join_req = get_object_or_404(JoinRequest.objects.select_related('user', 'company', 'join_code'), pk=pk)
+        staff_prof = _staff_profile_for_company(request.user, company_id=join_req.company_id)
+        if not staff_prof:
+            raise PermissionDenied('Only managers or the General Manager of this company can accept requests.')
+        if join_req.status != JoinRequest.Status.PENDING:
+            return Response({'detail': 'This join request has already been resolved.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        dept_id = request.data.get('department')
+        if not dept_id:
+            return Response({'department': ['Please select a department.']}, status=status.HTTP_400_BAD_REQUEST)
+        dept = Department.objects.filter(pk=dept_id, company_id=join_req.company_id).first()
+        if not dept:
+            return Response({'department': ['Department does not belong to this company.']}, status=status.HTTP_400_BAD_REQUEST)
+
+        default_role = join_req.join_code.role if join_req.join_code else EmployeeProfile.Role.EMPLOYEE
+        role = request.data.get('role') or default_role
+        if role not in EmployeeProfile.Role.values:
+            return Response({'role': ['Invalid role.']}, status=status.HTTP_400_BAD_REQUEST)
+        if role != EmployeeProfile.Role.EMPLOYEE and staff_prof.role != EmployeeProfile.Role.CEO:
+            raise PermissionDenied('Only the General Manager can assign manager or CEO roles.')
+
+        position = (request.data.get('position') or '').strip()
+        pay_rate = request.data.get('pay_rate', None)
+        productivity_score = request.data.get('productivity_score', None)
+        if pay_rate == '':
+            pay_rate = None
+        if productivity_score == '':
+            productivity_score = None
+
+        with transaction.atomic():
+            if EmployeeProfile.objects.filter(user=join_req.user, company=join_req.company).exists():
+                return Response({'detail': 'User is already an employee of this company.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            profile = EmployeeProfile(
+                user=join_req.user,
+                company=join_req.company,
+                department=dept,
+                role=role,
+                position=position,
+                pay_rate=pay_rate,
+                productivity_score=productivity_score,
+            )
+            profile.save()
+
+            join_req.status = JoinRequest.Status.ACCEPTED
+            join_req.reviewed_by = request.user
+            join_req.resolved_at = timezone.now()
+            join_req.save(update_fields=['status', 'reviewed_by', 'resolved_at'])
+
+        return Response(EmployeeProfileSerializer(profile, context={'request': request}).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='decline')
+    def decline(self, request, pk=None):
+        join_req = get_object_or_404(JoinRequest.objects.select_related('user', 'company', 'join_code'), pk=pk)
+        staff_prof = _staff_profile_for_company(request.user, company_id=join_req.company_id)
+        if not staff_prof:
+            raise PermissionDenied('Only managers or the General Manager of this company can decline requests.')
+        if join_req.status != JoinRequest.Status.PENDING:
+            return Response({'detail': 'This join request has already been resolved.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        join_req.status = JoinRequest.Status.DECLINED
+        join_req.reviewed_by = request.user
+        join_req.resolved_at = timezone.now()
+        join_req.save(update_fields=['status', 'reviewed_by', 'resolved_at'])
+        return Response(JoinRequestSerializer(join_req).data, status=status.HTTP_200_OK)
+
+    def destroy(self, request, *args, **kwargs):
+        join_req = get_object_or_404(JoinRequest, pk=kwargs['pk'])
+        is_owner = join_req.user_id == request.user.pk and join_req.status == JoinRequest.Status.PENDING
+        is_staff = _staff_profile_for_company(request.user, company_id=join_req.company_id) is not None
+        if not is_owner and not is_staff:
+            raise PermissionDenied('You do not have permission to remove this join request.')
+        join_req.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def me(request):
+    user = request.user
+    if not user or not user.is_authenticated:
+        return Response({'detail': 'Authentication credentials were not provided.'}, status=status.HTTP_401_UNAUTHORIZED)
+    return Response(_build_me_payload(user))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def join_company(request):
+    raw_code = (request.data.get('join_code') or '').strip()
+    if not raw_code:
+        return Response({'join_code': ['Enter a join code.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    code_obj = JoinCode.objects.select_related('company').filter(code__iexact=raw_code, is_active=True).first()
+    if not code_obj:
+        return Response({'detail': 'Invalid or inactive join code.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    if EmployeeProfile.objects.filter(user=request.user, company=code_obj.company).exists():
+        return Response({'detail': 'You already belong to this company.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    if JoinRequest.objects.filter(user=request.user, company=code_obj.company, status=JoinRequest.Status.PENDING).exists():
+        return Response({'detail': 'You already have a pending request to join this company.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    JoinRequest.objects.create(
+        user=request.user,
+        company=code_obj.company,
+        join_code=code_obj,
+        status=JoinRequest.Status.PENDING,
+    )
+    return Response(_build_me_payload(request.user), status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def leave_company(request):
+    profile = request.user.employee_profiles.select_related('company').first()
+    if not profile:
+        return Response(_build_me_payload(request.user), status=status.HTTP_200_OK)
+    if profile.role == EmployeeProfile.Role.CEO:
+        other_ceos = EmployeeProfile.objects.filter(
+            company=profile.company, role=EmployeeProfile.Role.CEO
+        ).exclude(pk=profile.pk).exists()
+        if not other_ceos:
+            return Response(
+                {'detail': "The General Manager can't leave the company in this version."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+    profile.delete()
+    return Response(_build_me_payload(request.user), status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def create_company(request):
+    name = (request.data.get('name') or '').strip()
+    if not name:
+        return Response({'name': ['Company name is required.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    with transaction.atomic():
+        company = Company.objects.create(name=name)
+        dept = Department.objects.create(company=company, name='Operations')
+        EmployeeProfile.objects.create(
+            user=request.user,
+            company=company,
+            department=dept,
+            role=EmployeeProfile.Role.CEO,
+            position='General Manager',
+        )
+        JoinCode.objects.create(
+            company=company,
+            code=_generate_unique_join_code(),
+            role=EmployeeProfile.Role.EMPLOYEE,
+            is_active=True,
+            created_by=request.user,
+        )
+    return Response(_build_me_payload(request.user), status=status.HTTP_201_CREATED)
 
 
 @api_view(['GET'])

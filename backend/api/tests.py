@@ -2218,6 +2218,115 @@ class ProjectTasksApiTests(APITestCase):
         self.assertEqual([r['id'] for r in res.data], [c1.pk])
 
 
+@FAST_HASHER
+class ReusableJoinCodeApiTests(APITestCase):
+    def setUp(self):
+        self.ceo_user = User.objects.create_user(
+            username='ceo_user', email='ceo@inv.com', first_name='Casey', last_name='Boss',
+            password='pass', date_of_birth='1990-01-01'
+        )
+        self.user_a = User.objects.create_user(
+            username='user_a', email='usera@inv.com', first_name='Alex', last_name='One',
+            password='pass', date_of_birth='1995-03-10'
+        )
+        self.user_b = User.objects.create_user(
+            username='user_b', email='userb@inv.com', first_name='Blake', last_name='Two',
+            password='pass', date_of_birth='1996-04-12'
+        )
+
+    def test_create_company_and_reusable_code_flow(self):
+        # 1. CEO creates company -> gets CEO profile + default Operations dept + initial employee JoinCode
+        self.client.force_authenticate(self.ceo_user)
+        comp_res = self.client.post(reverse('create_company_api'), {'name': 'Invite Co'}, format='json')
+        self.assertEqual(comp_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(comp_res.data['profile']['role'], 'ceo')
+        company_id = comp_res.data['profile']['company']['id']
+
+        dept_eng = Department.objects.create(company_id=company_id, name='Engineering')
+
+        # 2. ensure returns existing active code (200) and tracks 0 uses initially
+        ensure_res = self.client.post(reverse('join-code-ensure'), {'role': 'employee'}, format='json')
+        self.assertEqual(ensure_res.status_code, status.HTTP_200_OK)
+        emp_code = ensure_res.data['code']
+        code_id = ensure_res.data['id']
+        self.assertEqual(ensure_res.data['uses_count'], 0)
+
+        # 3. Two different users redeem the SAME reusable code
+        self.client.force_authenticate(self.user_a)
+        join_a = self.client.post(reverse('join_company_api'), {'join_code': emp_code.lower()}, format='json')
+        self.assertEqual(join_a.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(join_a.data['profile'])
+        self.assertEqual(join_a.data['pending_join_request']['company_name'], 'Invite Co')
+
+        # Duplicate pending request is rejected
+        dup_a = self.client.post(reverse('join_company_api'), {'join_code': emp_code}, format='json')
+        self.assertEqual(dup_a.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.force_authenticate(self.user_b)
+        join_b = self.client.post(reverse('join_company_api'), {'join_code': emp_code}, format='json')
+        self.assertEqual(join_b.status_code, status.HTTP_201_CREATED)
+
+        # 4. CEO monitors "used by 2 users" on the code and sees 2 pending requests
+        self.client.force_authenticate(self.ceo_user)
+        codes_res = self.client.get(reverse('join-code-list'), {'company': company_id})
+        self.assertEqual(codes_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(codes_res.data[0]['uses_count'], 2)
+
+        reqs_res = self.client.get(reverse('join-request-list'), {'company': company_id, 'status': 'pending'})
+        self.assertEqual(reqs_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(reqs_res.data), 2)
+
+        req_a = next(r for r in reqs_res.data if r['user'] == self.user_a.pk)
+        req_b = next(r for r in reqs_res.data if r['user'] == self.user_b.pk)
+
+        # 5. CEO accepts user_a into Engineering as employee
+        accept_res = self.client.post(reverse('join-request-accept', args=[req_a['id']]), {
+            'department': dept_eng.pk,
+            'role': 'employee',
+            'position': 'Developer',
+            'pay_rate': '42.00',
+        }, format='json')
+        self.assertEqual(accept_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(accept_res.data['name'], 'Alex One')
+        self.assertEqual(accept_res.data['department'], {'id': dept_eng.pk, 'name': 'Engineering'})
+
+        # user_a now has profile and no pending request
+        self.client.force_authenticate(self.user_a)
+        me_a = self.client.get(reverse('me_api'))
+        self.assertEqual(me_a.data['profile']['department']['id'], dept_eng.pk)
+        self.assertIsNone(me_a.data['pending_join_request'])
+
+        # 6. CEO declines user_b, then regenerates the code -> old code disabled, usage preserved, new code active
+        self.client.force_authenticate(self.ceo_user)
+        dec_res = self.client.post(reverse('join-request-decline', args=[req_b['id']]), {}, format='json')
+        self.assertEqual(dec_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(dec_res.data['status'], 'declined')
+
+        regen_res = self.client.post(reverse('join-code-regenerate', args=[code_id]), {}, format='json')
+        self.assertEqual(regen_res.status_code, status.HTTP_201_CREATED)
+        self.assertNotEqual(regen_res.data['code'], emp_code)
+        self.assertEqual(regen_res.data['uses_count'], 0)
+
+        # Old code can no longer be redeemed
+        self.client.force_authenticate(self.user_b)
+        old_try = self.client.post(reverse('join_company_api'), {'join_code': emp_code}, format='json')
+        self.assertEqual(old_try.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # New code works for user_b after earlier decline
+        new_try = self.client.post(reverse('join_company_api'), {'join_code': regen_res.data['code']}, format='json')
+        self.assertEqual(new_try.status_code, status.HTTP_201_CREATED)
+
+        # Manager cannot generate manager codes or assign manager roles
+        self.client.force_authenticate(self.ceo_user)
+        mgr_profile = EmployeeProfile.objects.create(
+            user=self.user_b, company_id=company_id, department=dept_eng, role=EmployeeProfile.Role.MANAGER
+        )
+        self.client.force_authenticate(mgr_profile.user)
+        forbidden = self.client.post(reverse('join-code-ensure'), {'role': 'manager'}, format='json')
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+
+
 
 
 

@@ -84,8 +84,13 @@ import { errorText, roleLabel } from '../../core/models';
             @if (!m.profile) {
               <div class="mt-5 p-4 rounded-lg bg-brand-50 border border-brand-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p class="text-sm text-slate-700">
-                  You are not in a company.
-                  <a href="/join-company" class="text-brand-700 font-semibold underline hover:text-brand-800" (click)="goJoin($event)">Join one with a code</a>.
+                  @if (m.pending_join_request; as req) {
+                    Pending placement at <strong>{{ req.company_name }}</strong>.
+                    <a href="/join-company" class="text-brand-700 font-semibold underline hover:text-brand-800" (click)="goJoin($event)">View request status</a>.
+                  } @else {
+                    You are not in a company.
+                    <a href="/join-company" class="text-brand-700 font-semibold underline hover:text-brand-800" (click)="goJoin($event)">Join one with a code</a>.
+                  }
                 </p>
               </div>
             }

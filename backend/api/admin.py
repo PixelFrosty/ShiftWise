@@ -7,6 +7,8 @@ from .models import (
     CompatibilityScore,
     Department,
     EmployeeProfile,
+    JoinCode,
+    JoinRequest,
     Project,
     Schedule,
     TimeOffRequest,
@@ -172,6 +174,8 @@ admin.site.register(CompatibilityScore)
 admin.site.register(AvailabilitySlot)
 admin.site.register(TimeOffRequest)
 admin.site.register(Project)
+admin.site.register(JoinCode)
+admin.site.register(JoinRequest)
 
 
 @admin.register(SchedulePublication)

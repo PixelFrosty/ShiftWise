@@ -14,6 +14,16 @@ export interface MyProfile {
   can_edit_schedule: boolean;
 }
 
+export interface PendingJoinRequest {
+  id: number;
+  company: number;
+  company_name: string;
+  code_value: string | null;
+  requested_role: Role;
+  status: 'pending' | 'accepted' | 'declined';
+  created_at: string;
+}
+
 export interface Me {
   id: number;
   email: string;
@@ -21,6 +31,7 @@ export interface Me {
   first_name: string;
   last_name: string;
   profile: MyProfile | null;
+  pending_join_request?: PendingJoinRequest | null;
   unread_notifications: number;
 }
 

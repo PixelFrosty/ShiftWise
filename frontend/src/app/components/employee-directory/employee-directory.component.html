@@ -12,9 +12,10 @@
       </a>
       <button
         type="button"
-        (click)="openAddModal()"
-        class="inline-flex items-center px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold shadow-sm transition border-0 cursor-pointer">
-        + Add Employee
+        (click)="openInviteModal()"
+        class="inline-flex items-center px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold shadow-sm transition border-0 cursor-pointer"
+        data-testid="invite-employees-btn">
+        Invite Employees
       </button>
     </div>
   </div>
@@ -22,6 +23,89 @@
   @if (errorMessage) {
     <div class="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-sm font-medium">
       {{ errorMessage }}
+    </div>
+  }
+
+  <!-- Pending Join Requests -->
+  @if (pendingRequests.length > 0) {
+    <div class="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-3" data-testid="pending-join-requests">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">
+            Pending Join Requests
+            <span class="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-200 text-amber-900">
+              {{ pendingRequests.length }}
+            </span>
+          </h2>
+          <p class="text-xs text-slate-600 mt-0.5">Assign a department to approve these users into your company.</p>
+        </div>
+      </div>
+
+      <div class="space-y-2.5">
+        @for (req of pendingRequests; track req.id) {
+          <div class="bg-white rounded-lg border border-amber-200 p-4 flex flex-col lg:flex-row lg:items-center gap-3" data-testid="pending-request-row">
+            <div class="min-w-[200px] flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold text-slate-900">{{ req.user_name }}</span>
+                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize"
+                      [class]="req.requested_role === 'manager' ? 'bg-blue-100 text-blue-800' : 'bg-brand-100 text-brand-800'">
+                  {{ req.requested_role }}
+                </span>
+                @if (req.code_value) {
+                  <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                    Code: {{ req.code_value }}
+                  </span>
+                }
+              </div>
+              <div class="text-xs text-slate-500 mt-0.5">{{ req.user_email }}</div>
+            </div>
+
+            @if (placementForms[req.id]; as form) {
+              <div class="flex flex-wrap items-center gap-2">
+                <select [(ngModel)]="form.departmentId" [name]="'reqDept' + req.id"
+                        class="h-9 border border-slate-300 rounded-md px-2 text-xs bg-white"
+                        aria-label="Department">
+                  @for (d of departments; track d.id) {
+                    <option [ngValue]="d.id">{{ d.name }}</option>
+                  }
+                </select>
+
+                @if (isCeo) {
+                  <select [(ngModel)]="form.role" [name]="'reqRole' + req.id"
+                          class="h-9 border border-slate-300 rounded-md px-2 text-xs bg-white"
+                          aria-label="Role">
+                    <option value="employee">Employee</option>
+                    <option value="manager">Manager</option>
+                  </select>
+                }
+
+                <input type="text" [(ngModel)]="form.position" [name]="'reqPos' + req.id"
+                       placeholder="Position (optional)"
+                       class="h-9 w-36 border border-slate-300 rounded-md px-2.5 text-xs bg-white" />
+
+                <input type="number" step="0.01" min="0" [(ngModel)]="form.payRate" [name]="'reqRate' + req.id"
+                       placeholder="$/hr"
+                       class="h-9 w-24 border border-slate-300 rounded-md px-2.5 text-xs bg-white" />
+
+                <button type="button"
+                        (click)="acceptPendingRequest(req)"
+                        [disabled]="resolvingRequestId === req.id || !form.departmentId"
+                        class="h-9 px-3.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white rounded-md text-xs font-semibold cursor-pointer"
+                        data-testid="approve-join-request">
+                  {{ resolvingRequestId === req.id ? 'Saving…' : 'Approve & Assign' }}
+                </button>
+                <button type="button"
+                        (click)="declinePendingRequest(req)"
+                        [disabled]="resolvingRequestId === req.id"
+                        class="h-9 px-3 border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-md text-xs font-semibold cursor-pointer"
+                        data-testid="decline-join-request">
+                  Decline
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
     </div>
   }
 
@@ -138,7 +222,7 @@
                 @if (isLoading) {
                   Loading employees…
                 } @else {
-                  No employees found matching the criteria. Click "+ Add Employee" above.
+                  No employees found matching the criteria. Click "Invite Employees" above to share an invite code.
                 }
               </td>
             </tr>
@@ -147,6 +231,153 @@
       </table>
     </div>
   </div>
+  }
+
+  <!-- Manage Invite Code Popup Modal Window -->
+  @if (isInviteModalOpen) {
+    <div class="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
+         (click)="closeInviteModal()">
+      <div class="bg-white rounded-xl border border-slate-200 shadow-xl max-w-lg w-full p-6 text-left space-y-4"
+           (click)="$event.stopPropagation()"
+           data-testid="invite-code-modal">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-200">
+          <div>
+            <h2 class="text-lg font-bold text-slate-900">Manage Invite Code</h2>
+            <p class="text-xs text-slate-500">Share this reusable code so new hires can request to join your company</p>
+          </div>
+          <button
+            type="button"
+            (click)="closeInviteModal()"
+            class="text-slate-400 hover:text-slate-600 text-xl font-bold bg-transparent border-0 cursor-pointer p-1 leading-none">
+            &times;
+          </button>
+        </div>
+
+        @if (isCeo) {
+          <div class="flex gap-2">
+            <button type="button"
+                    (click)="switchInviteRole('employee')"
+                    class="flex-1 py-2 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                    [class]="inviteRole === 'employee' ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'">
+              Employee Code
+            </button>
+            <button type="button"
+                    (click)="switchInviteRole('manager')"
+                    class="flex-1 py-2 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer"
+                    [class]="inviteRole === 'manager' ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'">
+              Manager Code
+            </button>
+          </div>
+        }
+
+        @if (inviteError) {
+          <div class="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-medium">
+            {{ inviteError }}
+          </div>
+        }
+
+        @if (isInviteLoading && !activeInviteCode) {
+          <div class="py-8 text-center text-sm text-slate-500">Loading invite code…</div>
+        } @else {
+          @if (activeInviteCode; as code) {
+          <div class="p-4 rounded-xl bg-brand-50 border border-brand-200 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-brand-800">
+                Active {{ code.role }} Invite Code
+              </span>
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white text-brand-800 border border-brand-200"
+                    data-testid="invite-code-uses">
+                Used by {{ code.uses_count }} {{ code.uses_count === 1 ? 'user' : 'users' }}
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-lg border border-brand-200 px-4 py-3">
+              <code class="text-2xl font-bold tracking-widest text-slate-900 select-all" data-testid="active-invite-code">{{ code.code }}</code>
+              <button type="button"
+                      (click)="copyInviteCode(code)"
+                      class="px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold cursor-pointer">
+                {{ copiedCodeId === code.id ? 'Copied!' : 'Copy Code' }}
+              </button>
+            </div>
+
+            <p class="text-xs text-brand-900/80">
+              When users enter this code on the Join Company page, they appear in your <strong>Pending Join Requests</strong> list so you can assign their department.
+            </p>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              @if (confirmRegenerateId === code.id) {
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="font-medium text-slate-700">Replace this code? Old code stops working.</span>
+                  <button type="button"
+                          (click)="regenerateInviteCode(code)"
+                          [disabled]="isInviteLoading"
+                          class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-md font-semibold cursor-pointer">
+                    Yes, Regenerate
+                  </button>
+                  <button type="button"
+                          (click)="confirmRegenerateId = null"
+                          class="px-2.5 py-1.5 border border-slate-300 bg-white text-slate-700 rounded-md font-medium cursor-pointer">
+                    Cancel
+                  </button>
+                </div>
+              } @else {
+                <button type="button"
+                        (click)="confirmRegenerateId = code.id"
+                        [disabled]="isInviteLoading"
+                        class="text-xs font-semibold text-brand-700 hover:text-brand-900 hover:underline cursor-pointer"
+                        data-testid="regenerate-code-btn">
+                  Regenerate Code
+                </button>
+                <button type="button"
+                        (click)="revokeInviteCode(code)"
+                        [disabled]="isInviteLoading"
+                        class="text-xs font-semibold text-rose-600 hover:text-rose-800 hover:underline cursor-pointer"
+                        data-testid="revoke-code-btn">
+                  Deactivate Code
+                </button>
+              }
+            </div>
+          </div>
+          } @else {
+          <div class="p-5 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-3">
+            <p class="text-sm text-slate-600">No active {{ inviteRole }} invite code right now.</p>
+            <button type="button"
+                    (click)="ensureInviteCode(inviteRole)"
+                    [disabled]="isInviteLoading"
+                    class="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold cursor-pointer"
+                    data-testid="generate-code-btn">
+              Generate {{ inviteRole === 'manager' ? 'Manager' : 'Employee' }} Code
+            </button>
+          </div>
+          }
+        }
+
+        @if (inactiveInviteCodes.length > 0) {
+          <div class="pt-2 border-t border-slate-100">
+            <h3 class="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Previous Codes</h3>
+            <div class="max-h-32 overflow-y-auto space-y-1.5">
+              @for (old of inactiveInviteCodes; track old.id) {
+                <div class="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono font-semibold text-slate-800">{{ old.code }}</span>
+                    <span class="capitalize text-[11px] text-slate-500">({{ old.role }})</span>
+                  </div>
+                  <span>Used by {{ old.uses_count }} {{ old.uses_count === 1 ? 'user' : 'users' }}</span>
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        <div class="flex justify-end pt-2 border-t border-slate-100">
+          <button type="button"
+                  (click)="closeInviteModal()"
+                  class="px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium cursor-pointer">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
   }
 
   <!-- Add Employee Popup Modal Window -->

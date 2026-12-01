@@ -48,14 +48,30 @@ export interface Employee {
 
 export interface JoinCode {
   id: number;
+  company: number;
   code: string;
   role: 'manager' | 'employee';
-  departments: DepartmentRef[];
-  status: 'used' | 'unused';
-  created_by: string | null;
-  used_by: string | null;
+  is_active: boolean;
+  uses_count: number;
+  created_by: number | null;
+  created_by_name: string | null;
   created_at: string;
-  used_at: string | null;
+}
+
+export interface JoinRequestItem {
+  id: number;
+  user: number;
+  user_name: string;
+  user_email: string;
+  company: number;
+  company_name: string;
+  join_code: number | null;
+  code_value: string | null;
+  requested_role: 'manager' | 'employee';
+  status: 'pending' | 'accepted' | 'declined';
+  reviewed_by: number | null;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 export interface TransferRequest {
@@ -340,10 +356,41 @@ export class ApiService {
   rateGroup(employees: number[], score: number): Observable<CompatibilityGroup> { return this.http.post<CompatibilityGroup>(`${API_URL}/compatibility-groups/`, { employees, score }); }
   deleteGroup(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/compatibility-groups/${id}/`); }
 
-  // join codes
-  codes(): Observable<JoinCode[]> { return this.http.get<JoinCode[]>(`${API_URL}/join-codes/`); }
-  createCode(role: 'manager' | 'employee', departments: number[]): Observable<JoinCode> { return this.http.post<JoinCode>(`${API_URL}/join-codes/`, { role, departments }); }
+  // join codes & join requests
+  codes(companyId?: number): Observable<JoinCode[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    return this.http.get<JoinCode[]>(`${API_URL}/join-codes/`, { params });
+  }
+  ensureCode(role: 'manager' | 'employee' = 'employee', companyId?: number): Observable<JoinCode> {
+    const cid = this.companyId(companyId);
+    return this.http.post<JoinCode>(`${API_URL}/join-codes/ensure/`, cid !== undefined ? { role, company: cid } : { role });
+  }
+  regenerateCode(id: number): Observable<JoinCode> {
+    return this.http.post<JoinCode>(`${API_URL}/join-codes/${id}/regenerate/`, {});
+  }
   revokeCode(id: number): Observable<void> { return this.http.delete<void>(`${API_URL}/join-codes/${id}/`); }
+
+  joinRequests(status = 'pending', companyId?: number): Observable<JoinRequestItem[]> {
+    let params = new HttpParams();
+    const cid = this.companyId(companyId);
+    if (cid !== undefined) { params = params.set('company', cid); }
+    if (status) { params = params.set('status', status); }
+    return this.http.get<JoinRequestItem[]>(`${API_URL}/join-requests/`, { params });
+  }
+  acceptJoinRequest(
+    id: number,
+    body: { department: number; role?: Role; position?: string; pay_rate?: number | null; productivity_score?: number | null }
+  ): Observable<Employee> {
+    return this.http.post<Employee>(`${API_URL}/join-requests/${id}/accept/`, body);
+  }
+  declineJoinRequest(id: number): Observable<JoinRequestItem> {
+    return this.http.post<JoinRequestItem>(`${API_URL}/join-requests/${id}/decline/`, {});
+  }
+  withdrawJoinRequest(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/join-requests/${id}/`);
+  }
 
   // transfers and notifications
   acceptTransfer(id: number): Observable<TransferRequest> { return this.http.post<TransferRequest>(`${API_URL}/transfer-requests/${id}/accept/`, {}); }
