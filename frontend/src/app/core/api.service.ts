@@ -471,6 +471,7 @@ export class ApiService {
       status: body.status || 'todo',
       due_date: body.due_date ?? null,
       preferred_window: body.preferred_window || 'flexible',
+      preferred_day: body.preferred_day ?? null,
       is_recurring: body.is_recurring ?? false,
       required_people: body.required_people ?? 1,
       duration_hours: body.duration_hours ?? 1,

@@ -2,7 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, Department, Project, Skill, TaskItem, TaskStatus } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
-import { errorText } from '../../core/models';
+import { TASK_DAY_OPTIONS, TASK_WINDOW_OPTIONS, errorText, taskDayLabel, taskWindowLabel } from '../../core/models';
 import { ManageSkillsModalComponent } from '../shared/manage-skills-modal.component';
 import { SkillSelectorComponent } from '../shared/skill-selector.component';
 
@@ -118,7 +118,10 @@ const STATUS_LABEL: Record<TaskStatus, string> = { todo: 'To do', in_progress: '
                         </div>
                       }
                       @if (p.can_edit) {
-                        <div class="text-xs text-slate-500 mt-1" data-testid="assignee">Assigned: {{ t.employee_name || 'unassigned' }}</div>
+                        <div class="text-xs text-slate-500 mt-1 flex flex-wrap gap-x-4 gap-y-0.5" data-testid="assignee">
+                          <span>Assigned: {{ t.employee_name || 'unassigned' }}</span>
+                          <span data-testid="project-task-preferred">Preferred: {{ prefDayLabel(t.preferred_day) }} · {{ prefWindowLabel(t.preferred_window) }}</span>
+                        </div>
                       }
                     </div>
                   } @empty {
@@ -150,6 +153,18 @@ const STATUS_LABEL: Record<TaskStatus, string> = { todo: 'To do', in_progress: '
                           <option [ngValue]="null">Unassigned</option>
                           @for (person of people(); track person.id) {
                             <option [ngValue]="person.id">{{ person.name }}</option>
+                          }
+                        </select></div>
+                      <div><label for="tprefday" class="block text-xs font-bold text-slate-600 mb-1">Preferred Day</label>
+                        <select id="tprefday" name="tprefday" [(ngModel)]="tPreferredDay" class="w-full h-10 border border-slate-300 rounded-md px-2 text-sm bg-white" data-testid="project-task-preferred-day">
+                          @for (opt of dayOptions; track opt.label) {
+                            <option [ngValue]="opt.value">{{ opt.label }}</option>
+                          }
+                        </select></div>
+                      <div><label for="tprefwin" class="block text-xs font-bold text-slate-600 mb-1">Preferred Time</label>
+                        <select id="tprefwin" name="tprefwin" [(ngModel)]="tPreferredWindow" class="w-full h-10 border border-slate-300 rounded-md px-2 text-sm bg-white" data-testid="project-task-preferred-window">
+                          @for (opt of windowOptions; track opt.value) {
+                            <option [value]="opt.value">{{ opt.label }}</option>
                           }
                         </select></div>
                       <div class="sm:col-span-3 pt-1">
@@ -192,6 +207,10 @@ export class ProjectsComponent {
   private auth = inject(AuthService);
 
   statuses: TaskStatus[] = ['todo', 'in_progress', 'done'];
+  readonly dayOptions = TASK_DAY_OPTIONS;
+  readonly windowOptions = TASK_WINDOW_OPTIONS;
+  readonly prefDayLabel = taskDayLabel;
+  readonly prefWindowLabel = taskWindowLabel;
   isStaff = computed(() => this.auth.role === 'ceo' || this.auth.role === 'manager');
   isCeo = computed(() => this.auth.role === 'ceo');
   projects = signal<Project[]>([]);
@@ -216,6 +235,8 @@ export class ProjectsComponent {
   taskProject: number | null = null;
   taskEditing: number | null = null;
   tName = ''; tDesc = ''; tDue = ''; tPriority: TaskItem['priority'] = 'medium'; tStatus: TaskStatus = 'todo';
+  tPreferredDay: number | null = null;
+  tPreferredWindow = 'flexible';
   tEmployeeId: number | null = null;
   tDepartmentId: number | null = null;
   tSkillIds: number[] = [];
@@ -292,6 +313,8 @@ export class ProjectsComponent {
     this.tDue = t?.due_date ?? '';
     this.tPriority = t?.priority ?? 'medium';
     this.tStatus = t?.status ?? 'todo';
+    this.tPreferredDay = t?.preferred_day ?? null;
+    this.tPreferredWindow = t?.preferred_window || 'flexible';
     this.tEmployeeId = t?.employee ?? null;
     this.tDepartmentId = t ? (t.department ?? p.department) : p.department;
     this.tSkillIds = [...(t?.skills || [])];
@@ -310,6 +333,8 @@ export class ProjectsComponent {
       due_date: this.tDue || null,
       priority: this.tPriority,
       status: this.tStatus,
+      preferred_day: this.tPreferredDay,
+      preferred_window: this.tPreferredWindow,
       employee: this.tEmployeeId,
       department: this.tDepartmentId,
       project: p.id,

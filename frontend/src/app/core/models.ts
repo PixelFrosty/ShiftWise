@@ -122,6 +122,28 @@ export function roleLabel(role: Role | undefined): string {
   return role === 'ceo' ? 'General Manager' : role === 'manager' ? 'Manager' : role === 'employee' ? 'Employee' : '';
 }
 
+export const TASK_DAY_OPTIONS: { value: number | null; label: string }[] = [
+  { value: null, label: 'Any / Flexible' },
+  ...WEEKDAY_NAMES.map((label, value) => ({ value, label })),
+];
+
+export const TASK_WINDOW_OPTIONS: { value: string; label: string }[] = [
+  { value: 'flexible', label: 'Flexible' },
+  { value: 'beginning_of_day', label: 'Beginning of Day' },
+  { value: 'mid_day', label: 'Mid-Day' },
+  { value: 'end_of_day', label: 'End of Day' },
+  { value: 'open_to_close', label: 'Open to Close' },
+];
+
+export function taskDayLabel(day: number | null | undefined): string {
+  if (day === null || day === undefined) { return 'Any day'; }
+  return WEEKDAY_NAMES[day] ?? 'Any day';
+}
+
+export function taskWindowLabel(window: string | undefined): string {
+  return TASK_WINDOW_OPTIONS.find(o => o.value === window)?.label ?? 'Flexible';
+}
+
 /** Turns a DRF error body ({field: [msgs]} or {detail}) into one readable line. */
 export function errorText(err: unknown, fallback = 'Something went wrong. Please try again.'): string {
   const body = (err as { error?: unknown })?.error;

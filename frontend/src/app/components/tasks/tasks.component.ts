@@ -2,7 +2,7 @@ import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, Department, Employee, Project, Skill, TaskItem, TaskStatus } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
-import { errorText } from '../../core/models';
+import { TASK_DAY_OPTIONS, TASK_WINDOW_OPTIONS, errorText, taskDayLabel, taskWindowLabel } from '../../core/models';
 import { ManageSkillsModalComponent } from '../shared/manage-skills-modal.component';
 import { SkillSelectorComponent } from '../shared/skill-selector.component';
 
@@ -126,6 +126,24 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
             <div>
               <label for="taskDue" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Due Date</label>
               <input id="taskDue" name="taskDue" type="date" [(ngModel)]="newDueDate" class="form-input" data-testid="task-due-input" />
+            </div>
+
+            <div>
+              <label for="taskPrefDay" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Preferred Day</label>
+              <select id="taskPrefDay" name="taskPrefDay" [(ngModel)]="newPreferredDay" class="form-select" data-testid="task-preferred-day-select">
+                @for (opt of dayOptions; track opt.label) {
+                  <option [ngValue]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
+            </div>
+
+            <div>
+              <label for="taskPrefWindow" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Preferred Time</label>
+              <select id="taskPrefWindow" name="taskPrefWindow" [(ngModel)]="newPreferredWindow" class="form-select" data-testid="task-preferred-window-select">
+                @for (opt of windowOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
             </div>
 
             <div>
@@ -288,6 +306,9 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
                   <span data-testid="task-due-date">
                     <span class="font-semibold text-slate-600">Due:</span> {{ task.due_date || 'No due date' }}
                   </span>
+                  <span data-testid="task-preferred-schedule">
+                    <span class="font-semibold text-slate-600">Preferred:</span> {{ prefDayLabel(task.preferred_day) }} · {{ prefWindowLabel(task.preferred_window) }}
+                  </span>
                 </div>
               </div>
 
@@ -364,6 +385,10 @@ export class TasksComponent implements OnInit {
   private auth = inject(AuthService);
 
   readonly statuses: TaskStatus[] = ['todo', 'in_progress', 'done'];
+  readonly dayOptions = TASK_DAY_OPTIONS;
+  readonly windowOptions = TASK_WINDOW_OPTIONS;
+  readonly prefDayLabel = taskDayLabel;
+  readonly prefWindowLabel = taskWindowLabel;
 
   isStaff = computed(() => this.auth.role === 'ceo' || this.auth.role === 'manager');
   tasks = signal<TaskItem[]>([]);
@@ -388,6 +413,8 @@ export class TasksComponent implements OnInit {
   newPriority: TaskItem['priority'] = 'medium';
   newStatus: TaskStatus = 'todo';
   newDueDate = '';
+  newPreferredDay: number | null = null;
+  newPreferredWindow = 'flexible';
   newEmployeeId: number | null = null;
   newDepartmentId: number | null = null;
   newProjectId: number | null = null;
@@ -502,6 +529,8 @@ export class TasksComponent implements OnInit {
     this.newPriority = 'medium';
     this.newStatus = 'todo';
     this.newDueDate = '';
+    this.newPreferredDay = null;
+    this.newPreferredWindow = 'flexible';
     this.newEmployeeId = null;
     this.newDepartmentId = this.auth.me()?.profile?.department?.id ?? null;
     this.newProjectId = null;
@@ -517,6 +546,8 @@ export class TasksComponent implements OnInit {
     this.newPriority = task.priority || 'medium';
     this.newStatus = task.status || 'todo';
     this.newDueDate = task.due_date || '';
+    this.newPreferredDay = task.preferred_day ?? null;
+    this.newPreferredWindow = task.preferred_window || 'flexible';
     this.newEmployeeId = task.employee ?? null;
     this.newDepartmentId = task.department ?? null;
     this.newProjectId = task.project ?? null;
@@ -551,6 +582,8 @@ export class TasksComponent implements OnInit {
       priority: this.newPriority,
       status: this.newStatus,
       due_date: this.newDueDate || null,
+      preferred_day: this.newPreferredDay,
+      preferred_window: this.newPreferredWindow,
       employee: this.newEmployeeId,
       employee_name: empName,
       department: this.newDepartmentId,
