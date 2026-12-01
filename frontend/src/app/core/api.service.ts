@@ -19,6 +19,8 @@ export interface Skill {
   company_name?: string;
   name: string;
   description: string;
+  employees_count?: number;
+  tasks_count?: number;
 }
 
 export interface Employee {
@@ -491,14 +493,24 @@ export class ApiService {
   // skills API
   skills(company?: number): Observable<Skill[]> {
     let params = new HttpParams();
-    if (company !== null && company !== undefined) {
-      params = params.set('company', company);
+    const cid = this.companyId(company);
+    if (cid !== undefined) {
+      params = params.set('company', cid);
     }
     return this.http.get<Skill[]>(`${API_URL}/skills/`, { params });
   }
 
   createSkill(body: { company?: number; name: string; description?: string }): Observable<Skill> {
-    return this.http.post<Skill>(`${API_URL}/skills/`, body);
+    const cid = this.companyId(body.company);
+    return this.http.post<Skill>(`${API_URL}/skills/`, cid !== undefined ? { ...body, company: cid } : body);
+  }
+
+  updateSkill(id: number, body: { name?: string; description?: string }): Observable<Skill> {
+    return this.http.patch<Skill>(`${API_URL}/skills/${id}/`, body);
+  }
+
+  deleteSkill(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_URL}/skills/${id}/`);
   }
 
   // schedules API

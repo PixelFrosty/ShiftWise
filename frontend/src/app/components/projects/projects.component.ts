@@ -1,20 +1,23 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService, Department, Project, TaskItem, TaskStatus } from '../../core/api.service';
+import { ApiService, Department, Project, Skill, TaskItem, TaskStatus } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { errorText } from '../../core/models';
+import { ManageSkillsModalComponent } from '../shared/manage-skills-modal.component';
+import { SkillSelectorComponent } from '../shared/skill-selector.component';
 
 const STATUS_LABEL: Record<TaskStatus, string> = { todo: 'To do', in_progress: 'In progress', done: 'Done' };
 
 @Component({
   selector: 'app-projects',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, SkillSelectorComponent, ManageSkillsModalComponent],
   template: `
     <div class="max-w-4xl mx-auto">
       <div class="flex flex-wrap items-center gap-3 mb-1">
         <h1 class="text-2xl font-bold text-slate-900 flex-1">Projects</h1>
         @if (isStaff() && !formOpen()) {
+          <button type="button" (click)="manageSkillsOpen.set(true)" class="h-10 px-4 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-md cursor-pointer" data-testid="projects-manage-skills-btn">Manage Skills</button>
           <button type="button" (click)="openProjectForm(null)" class="h-10 px-4 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-md cursor-pointer" data-testid="new-project">New project</button>
         }
       </div>
@@ -106,6 +109,14 @@ const STATUS_LABEL: Record<TaskStatus, string> = { todo: 'To do', in_progress: '
                         }
                       </div>
                       @if (t.description) { <p class="text-xs text-slate-600 mt-1 whitespace-pre-line">{{ t.description }}</p> }
+                      @if (t.skills_names && t.skills_names.length > 0) {
+                        <div class="flex flex-wrap items-center gap-1 mt-1.5" [attr.data-testid]="'project-task-skills-' + t.id">
+                          <span class="text-[11px] font-semibold text-slate-500">Required skills:</span>
+                          @for (sk of t.skills_names; track sk) {
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 border border-indigo-200 text-indigo-800">{{ sk }}</span>
+                          }
+                        </div>
+                      }
                       @if (p.can_edit) {
                         <div class="text-xs text-slate-500 mt-1" data-testid="assignee">Assigned: {{ t.employee_name || 'unassigned' }}</div>
                       }
@@ -141,6 +152,15 @@ const STATUS_LABEL: Record<TaskStatus, string> = { todo: 'To do', in_progress: '
                             <option [ngValue]="person.id">{{ person.name }}</option>
                           }
                         </select></div>
+                      <div class="sm:col-span-3 pt-1">
+                        <app-skill-selector
+                          label="Required Skills"
+                          emptyText="No company skills yet. Add one below."
+                          [skills]="skills()"
+                          [selectedIds]="tSkillIds"
+                          (selectedIdsChange)="tSkillIds = $event"
+                          (skillCreated)="onSkillCreated($event)" />
+                      </div>
                     </div>
                     <div class="mt-3 flex gap-2">
                       <button type="submit" class="h-9 px-4 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-md cursor-pointer" data-testid="save-task">Save task</button>
@@ -159,6 +179,12 @@ const STATUS_LABEL: Record<TaskStatus, string> = { todo: 'To do', in_progress: '
           }
         }
       </div>
+
+      <app-manage-skills-modal
+        [open]="manageSkillsOpen()"
+        [skills]="skills()"
+        (closed)="manageSkillsOpen.set(false)"
+        (skillsChanged)="onSkillsChanged()" />
     </div>`
 })
 export class ProjectsComponent {
@@ -169,6 +195,8 @@ export class ProjectsComponent {
   isStaff = computed(() => this.auth.role === 'ceo' || this.auth.role === 'manager');
   isCeo = computed(() => this.auth.role === 'ceo');
   projects = signal<Project[]>([]);
+  skills = signal<Skill[]>([]);
+  manageSkillsOpen = signal(false);
   loaded = signal(false);
   error = signal('');
   open = signal<Set<number>>(new Set());
@@ -190,11 +218,28 @@ export class ProjectsComponent {
   tName = ''; tDesc = ''; tDue = ''; tPriority: TaskItem['priority'] = 'medium'; tStatus: TaskStatus = 'todo';
   tEmployeeId: number | null = null;
   tDepartmentId: number | null = null;
+  tSkillIds: number[] = [];
   people = signal<{ id: number; name: string }[]>([]);
 
   constructor() {
     this.reload();
-    if (this.isStaff()) { this.api.departments().subscribe(d => this.departments.set(d)); }
+    if (this.isStaff()) {
+      this.api.departments().subscribe(d => this.departments.set(d));
+      this.loadSkills();
+    }
+  }
+
+  loadSkills(): void {
+    this.api.skills().subscribe({ next: list => this.skills.set(list || []), error: () => {} });
+  }
+
+  onSkillCreated(skill: Skill): void {
+    this.skills.update(list => list.some(s => s.id === skill.id) ? list : [...list, skill].sort((a, b) => a.name.localeCompare(b.name)));
+  }
+
+  onSkillsChanged(): void {
+    this.loadSkills();
+    this.reload();
   }
 
   reload(): void {
@@ -249,6 +294,7 @@ export class ProjectsComponent {
     this.tStatus = t?.status ?? 'todo';
     this.tEmployeeId = t?.employee ?? null;
     this.tDepartmentId = t ? (t.department ?? p.department) : p.department;
+    this.tSkillIds = [...(t?.skills || [])];
     this.people.set([]);
     this.api.projectPeople(p.department).subscribe({
       next: list => this.people.set(list),
@@ -266,7 +312,8 @@ export class ProjectsComponent {
       status: this.tStatus,
       employee: this.tEmployeeId,
       department: this.tDepartmentId,
-      project: p.id
+      project: p.id,
+      skills: this.tSkillIds
     };
     const call$ = this.taskEditing
       ? this.api.updateTask(this.taskEditing, body)

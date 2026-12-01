@@ -34,10 +34,45 @@ class UserSerializer(serializers.ModelSerializer):
 class SkillSerializer(serializers.ModelSerializer):
     company_name = serializers.CharField(source='company.name', read_only=True)
     company = serializers.PrimaryKeyRelatedField(queryset=Company.objects.all(), required=False)
+    employees_count = serializers.SerializerMethodField()
+    tasks_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Skill
-        fields = ['id', 'company', 'company_name', 'name', 'description']
+        fields = ['id', 'company', 'company_name', 'name', 'description', 'employees_count', 'tasks_count']
+
+    def get_employees_count(self, obj):
+        if hasattr(obj, 'employees_count_val'):
+            return obj.employees_count_val
+        return obj.employees.count()
+
+    def get_tasks_count(self, obj):
+        if hasattr(obj, 'tasks_count_val'):
+            return obj.tasks_count_val
+        return obj.tasks.count()
+
+    def validate(self, attrs):
+        company = attrs.get('company', getattr(self.instance, 'company', None)) or _request_company(self.context)
+        if not self.instance and not company:
+            raise serializers.ValidationError({'company': 'Company is required.'})
+        if company and not self.instance:
+            attrs['company'] = company
+
+        raw_name = attrs.get('name', getattr(self.instance, 'name', ''))
+        name = (raw_name or '').strip()
+        if not name:
+            raise serializers.ValidationError({'name': 'Skill name is required.'})
+        if 'name' in attrs:
+            attrs['name'] = name
+
+        if company:
+            dup = Skill.objects.filter(company=company, name__iexact=name)
+            if self.instance:
+                dup = dup.exclude(pk=self.instance.pk)
+            if dup.exists():
+                raise serializers.ValidationError({'name': f'Skill "{name}" already exists for this company.'})
+
+        return attrs
 
 
 def _split_name(full_name):

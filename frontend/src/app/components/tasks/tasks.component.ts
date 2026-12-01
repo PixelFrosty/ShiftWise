@@ -1,8 +1,10 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService, Department, Employee, Project, TaskItem, TaskStatus } from '../../core/api.service';
+import { ApiService, Department, Employee, Project, Skill, TaskItem, TaskStatus } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { errorText } from '../../core/models';
+import { ManageSkillsModalComponent } from '../shared/manage-skills-modal.component';
+import { SkillSelectorComponent } from '../shared/skill-selector.component';
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
   todo: 'To Do',
@@ -25,24 +27,35 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
 @Component({
   selector: 'app-tasks',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, SkillSelectorComponent, ManageSkillsModalComponent],
   template: `
     <div class="max-w-5xl mx-auto space-y-6">
       <!-- Page Header -->
       <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
         <div>
           <h1 class="text-2xl font-bold text-slate-900">Tasks</h1>
-          <p class="text-sm text-slate-500 mt-1">Track team tasks, assignees, priorities, and completion progress</p>
+          <p class="text-sm text-slate-500 mt-1">Track team tasks, assignees, priorities, required skills, and completion progress</p>
         </div>
-        @if (!formOpen()) {
-          <button
-            type="button"
-            (click)="openCreateForm()"
-            class="inline-flex items-center px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold shadow-sm transition border-0 cursor-pointer"
-            data-testid="new-task-btn">
-            + New Task
-          </button>
-        }
+        <div class="flex flex-wrap items-center gap-3">
+          @if (isStaff()) {
+            <button
+              type="button"
+              (click)="manageSkillsOpen.set(true)"
+              class="inline-flex items-center px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+              data-testid="tasks-manage-skills-btn">
+              Manage Skills
+            </button>
+          }
+          @if (!formOpen()) {
+            <button
+              type="button"
+              (click)="openCreateForm()"
+              class="inline-flex items-center px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold shadow-sm transition border-0 cursor-pointer"
+              data-testid="new-task-btn">
+              + New Task
+            </button>
+          }
+        </div>
       </div>
 
       @if (error()) {
@@ -51,13 +64,13 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
         </div>
       }
 
-      <!-- Create Task Card -->
+      <!-- Create / Edit Task Card -->
       @if (formOpen()) {
-        <form (ngSubmit)="createTask()" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4" data-testid="task-form">
+        <form (ngSubmit)="saveTask()" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4" data-testid="task-form">
           <div class="flex items-center justify-between pb-3 border-b border-slate-100">
             <div>
-              <h2 class="text-lg font-bold text-slate-900">Create New Task</h2>
-              <p class="text-xs text-slate-500">Assign work, set a priority, and optionally add a due date</p>
+              <h2 class="text-lg font-bold text-slate-900">{{ editingTaskId() ? 'Edit Task' : 'Create New Task' }}</h2>
+              <p class="text-xs text-slate-500">Assign work, set priority, due date, and required skills</p>
             </div>
             <button
               type="button"
@@ -148,6 +161,16 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
             </div>
           </div>
 
+          @if (isStaff()) {
+            <app-skill-selector
+              label="Required Skills"
+              emptyText="No company skills yet. Add one below."
+              [skills]="skills()"
+              [selectedIds]="newSkillIds"
+              (selectedIdsChange)="newSkillIds = $event"
+              (skillCreated)="onSkillCreated($event)" />
+          }
+
           <div class="flex justify-end gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
@@ -161,7 +184,7 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
               [disabled]="isSaving() || !newName.trim()"
               class="px-5 py-2 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white rounded-lg text-sm font-semibold shadow-sm transition cursor-pointer"
               data-testid="save-task-btn">
-              {{ isSaving() ? 'Creating…' : 'Create Task' }}
+              {{ isSaving() ? 'Saving…' : (editingTaskId() ? 'Save Changes' : 'Create Task') }}
             </button>
           </div>
         </form>
@@ -249,6 +272,15 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
                   <p class="text-sm text-slate-600">{{ task.description }}</p>
                 }
 
+                @if (task.skills_names && task.skills_names.length > 0) {
+                  <div class="flex flex-wrap items-center gap-1.5 pt-0.5" [attr.data-testid]="'task-skills-' + task.id">
+                    <span class="text-[11px] font-semibold text-slate-500">Required skills:</span>
+                    @for (sk of task.skills_names; track sk) {
+                      <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 border border-indigo-200 text-indigo-800">{{ sk }}</span>
+                    }
+                  </div>
+                }
+
                 <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-500 pt-1">
                   <span data-testid="task-assignee">
                     <span class="font-semibold text-slate-600">Assignee:</span> {{ assigneeName(task) }}
@@ -271,6 +303,16 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
                     <option [value]="s">{{ statusLabel(s) }}</option>
                   }
                 </select>
+
+                @if (isStaff()) {
+                  <button
+                    type="button"
+                    (click)="openEditForm(task)"
+                    class="px-3 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
+                    [attr.data-testid]="'edit-task-btn-' + task.id">
+                    Edit
+                  </button>
+                }
 
                 @if (confirmingDeleteId() === task.id) {
                   <div class="flex items-center gap-2">
@@ -308,6 +350,12 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
           }
         }
       </div>
+
+      <app-manage-skills-modal
+        [open]="manageSkillsOpen()"
+        [skills]="skills()"
+        (closed)="manageSkillsOpen.set(false)"
+        (skillsChanged)="onSkillsChanged()" />
     </div>
   `
 })
@@ -317,13 +365,17 @@ export class TasksComponent implements OnInit {
 
   readonly statuses: TaskStatus[] = ['todo', 'in_progress', 'done'];
 
+  isStaff = computed(() => this.auth.role === 'ceo' || this.auth.role === 'manager');
   tasks = signal<TaskItem[]>([]);
   employees = signal<Employee[]>([]);
   departments = signal<Department[]>([]);
   projects = signal<Project[]>([]);
+  skills = signal<Skill[]>([]);
   loaded = signal(false);
   error = signal('');
   formOpen = signal(false);
+  editingTaskId = signal<number | null>(null);
+  manageSkillsOpen = signal(false);
   isSaving = signal(false);
   confirmingDeleteId = signal<number | null>(null);
 
@@ -339,6 +391,7 @@ export class TasksComponent implements OnInit {
   newEmployeeId: number | null = null;
   newDepartmentId: number | null = null;
   newProjectId: number | null = null;
+  newSkillIds: number[] = [];
 
   private employeeNameMap = computed(() => new Map(this.employees().map(e => [e.id, e.name])));
 
@@ -389,6 +442,23 @@ export class TasksComponent implements OnInit {
       next: list => this.projects.set(list),
       error: () => {}
     });
+    this.loadSkills();
+  }
+
+  loadSkills(): void {
+    this.api.skills().subscribe({
+      next: list => this.skills.set(list || []),
+      error: () => {}
+    });
+  }
+
+  onSkillCreated(skill: Skill): void {
+    this.skills.update(list => list.some(s => s.id === skill.id) ? list : [...list, skill].sort((a, b) => a.name.localeCompare(b.name)));
+  }
+
+  onSkillsChanged(): void {
+    this.loadSkills();
+    this.loadTasks();
   }
 
   loadTasks(): void {
@@ -426,6 +496,7 @@ export class TasksComponent implements OnInit {
 
   openCreateForm(): void {
     this.error.set('');
+    this.editingTaskId.set(null);
     this.newName = '';
     this.newDescription = '';
     this.newPriority = 'medium';
@@ -434,15 +505,32 @@ export class TasksComponent implements OnInit {
     this.newEmployeeId = null;
     this.newDepartmentId = this.auth.me()?.profile?.department?.id ?? null;
     this.newProjectId = null;
+    this.newSkillIds = [];
+    this.formOpen.set(true);
+  }
+
+  openEditForm(task: TaskItem): void {
+    this.error.set('');
+    this.editingTaskId.set(task.id);
+    this.newName = task.name;
+    this.newDescription = task.description || '';
+    this.newPriority = task.priority || 'medium';
+    this.newStatus = task.status || 'todo';
+    this.newDueDate = task.due_date || '';
+    this.newEmployeeId = task.employee ?? null;
+    this.newDepartmentId = task.department ?? null;
+    this.newProjectId = task.project ?? null;
+    this.newSkillIds = [...(task.skills || [])];
     this.formOpen.set(true);
   }
 
   closeCreateForm(): void {
     this.formOpen.set(false);
+    this.editingTaskId.set(null);
     this.error.set('');
   }
 
-  createTask(): void {
+  saveTask(): void {
     if (!this.newName.trim()) {
       this.error.set('Please enter a task name.');
       return;
@@ -457,8 +545,7 @@ export class TasksComponent implements OnInit {
       ? (this.departments().find(d => d.id === this.newDepartmentId)?.name ?? null)
       : null;
 
-    this.api.createTask({
-      ...(companyId !== undefined ? { company: companyId } : {}),
+    const payload: Partial<TaskItem> = {
       name: this.newName.trim(),
       description: this.newDescription.trim(),
       priority: this.newPriority,
@@ -468,12 +555,25 @@ export class TasksComponent implements OnInit {
       employee_name: empName,
       department: this.newDepartmentId,
       department_name: deptName,
-      project: this.newProjectId
-    }).subscribe({
-      next: created => {
+      project: this.newProjectId,
+      ...(this.isStaff() ? { skills: this.newSkillIds } : {})
+    };
+
+    const editId = this.editingTaskId();
+    const call$ = editId
+      ? this.api.updateTask(editId, payload)
+      : this.api.createTask({ ...(companyId !== undefined ? { company: companyId } : {}), ...payload });
+
+    call$.subscribe({
+      next: saved => {
         this.isSaving.set(false);
         this.formOpen.set(false);
-        this.tasks.update(list => [created, ...list]);
+        this.editingTaskId.set(null);
+        if (editId) {
+          this.tasks.update(list => list.map(t => t.id === editId ? saved : t));
+        } else {
+          this.tasks.update(list => [saved, ...list]);
+        }
       },
       error: err => {
         this.isSaving.set(false);

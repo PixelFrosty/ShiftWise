@@ -2455,6 +2455,47 @@ class PerDayCompanyHoursAndAvailabilityTests(APITestCase):
         self.assertEqual(mon_gen.start_time, datetime.time(9, 0))
         self.assertIsNone(tue_gen.employee)
 
+    def test_skill_management_counts_duplicates_rename_delete(self):
+        self.client.force_authenticate(self.ceo.user)
+        create_res = self.client.post(reverse('skill-list'), {'name': '  Forklift  ', 'description': 'Warehouse lift'}, format='json')
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        skill_id = create_res.data['id']
+        self.assertEqual(create_res.data['name'], 'Forklift')
+        self.assertEqual(create_res.data['employees_count'], 0)
+        self.assertEqual(create_res.data['tasks_count'], 0)
+
+        # Case-insensitive duplicate rejected
+        dup_res = self.client.post(reverse('skill-list'), {'name': 'forklift'}, format='json')
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Assign to employee and task, verify counts
+        self.assertEqual(
+            self.client.patch(reverse('employee-detail', args=[self.emp.pk]), {'skills': [skill_id]}, format='json').status_code,
+            status.HTTP_200_OK,
+        )
+        task = Task.objects.create(company=self.company, department=self.ceo.department, name='Pallet Move')
+        self.assertEqual(
+            self.client.patch(reverse('task-detail', args=[task.pk]), {'skills': [skill_id]}, format='json').status_code,
+            status.HTTP_200_OK,
+        )
+
+        detail = self.client.get(reverse('skill-detail', args=[skill_id]))
+        self.assertEqual(detail.data['employees_count'], 1)
+        self.assertEqual(detail.data['tasks_count'], 1)
+
+        # Rename skill
+        rename_res = self.client.patch(reverse('skill-detail', args=[skill_id]), {'name': 'Heavy Forklift'}, format='json')
+        self.assertEqual(rename_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(rename_res.data['name'], 'Heavy Forklift')
+
+        # Delete skill cleans M2M links
+        del_res = self.client.delete(reverse('skill-detail', args=[skill_id]))
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.emp.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(self.emp.skills.count(), 0)
+        self.assertEqual(task.skills.count(), 0)
+
 
 
 

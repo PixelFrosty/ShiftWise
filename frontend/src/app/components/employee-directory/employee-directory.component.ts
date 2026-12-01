@@ -1,9 +1,11 @@
 import { Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { ApiService, Employee as ApiEmployee, JoinCode, JoinRequestItem, Shift } from '../../core/api.service';
+import { ApiService, Employee as ApiEmployee, JoinCode, JoinRequestItem, Shift, Skill } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { Role, errorText } from '../../core/models';
+import { ManageSkillsModalComponent } from '../shared/manage-skills-modal.component';
+import { SkillSelectorComponent } from '../shared/skill-selector.component';
 
 export interface Department {
   id: number;
@@ -19,6 +21,8 @@ export interface Employee {
   role: 'ceo' | 'manager' | 'employee';
   productivityScore: number | null;
   payRate: number | null;
+  skills: number[];
+  skillsNames: string[];
 }
 
 export interface EditEmployeeForm {
@@ -30,6 +34,7 @@ export interface EditEmployeeForm {
   role: 'ceo' | 'manager' | 'employee';
   productivityScore: number | null;
   payRate: number | null;
+  skillIds: number[];
 }
 
 export interface AddEmployeeForm {
@@ -40,6 +45,7 @@ export interface AddEmployeeForm {
   role: 'ceo' | 'manager' | 'employee';
   productivityScore: number | null;
   payRate: number | null;
+  skillIds: number[];
 }
 
 export interface PendingPlacementForm {
@@ -52,7 +58,7 @@ export interface PendingPlacementForm {
 @Component({
   selector: 'app-employee-directory',
   standalone: true,
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, SkillSelectorComponent, ManageSkillsModalComponent],
   templateUrl: './employee-directory.component.html',
   styleUrl: './employee-directory.component.scss'
 })
@@ -66,6 +72,8 @@ export class EmployeeDirectoryComponent implements OnInit {
 
   departments: Department[] = [];
   employees: Employee[] = [];
+  skills: Skill[] = [];
+  isManageSkillsOpen = false;
 
   searchQuery = '';
   selectedDeptId = '';
@@ -127,9 +135,28 @@ export class EmployeeDirectoryComponent implements OnInit {
     });
 
     this.loadEmployees();
+    this.loadSkills();
     if (!this.modalOnly) {
       this.loadPendingRequests();
     }
+  }
+
+  loadSkills(): void {
+    this.api.skills().subscribe({
+      next: list => { this.skills = list || []; },
+      error: () => {}
+    });
+  }
+
+  onSkillCreated(skill: Skill): void {
+    if (!this.skills.some(s => s.id === skill.id)) {
+      this.skills = [...this.skills, skill].sort((a, b) => a.name.localeCompare(b.name));
+    }
+  }
+
+  onSkillsChanged(): void {
+    this.loadSkills();
+    this.loadEmployees();
   }
 
   private loadEmployees(): void {
@@ -184,7 +211,9 @@ export class EmployeeDirectoryComponent implements OnInit {
       department: dept,
       role: (e.role as 'ceo' | 'manager' | 'employee') || 'employee',
       productivityScore: e.productivity_score !== null && e.productivity_score !== undefined ? Number(e.productivity_score) : null,
-      payRate: e.pay_rate !== null && e.pay_rate !== undefined ? Number(e.pay_rate) : null
+      payRate: e.pay_rate !== null && e.pay_rate !== undefined ? Number(e.pay_rate) : null,
+      skills: e.skills ?? [],
+      skillsNames: e.skills_names ?? []
     };
   }
 
@@ -196,7 +225,8 @@ export class EmployeeDirectoryComponent implements OnInit {
       departmentId: this.departments?.[0]?.id ?? 0,
       role: 'employee',
       productivityScore: 7.0,
-      payRate: 25.00
+      payRate: 25.00,
+      skillIds: []
     };
   }
 
@@ -463,7 +493,8 @@ export class EmployeeDirectoryComponent implements OnInit {
       departmentId: emp.department.id,
       role: emp.role,
       productivityScore: emp.productivityScore,
-      payRate: emp.payRate
+      payRate: emp.payRate,
+      skillIds: [...emp.skills]
     };
   }
 
@@ -484,7 +515,8 @@ export class EmployeeDirectoryComponent implements OnInit {
       department: Number(this.editingEmployee.departmentId),
       role: this.editingEmployee.role,
       productivity_score: this.editingEmployee.productivityScore !== null && this.editingEmployee.productivityScore !== undefined ? Number(this.editingEmployee.productivityScore) : null,
-      pay_rate: this.editingEmployee.payRate !== null && this.editingEmployee.payRate !== undefined ? Number(this.editingEmployee.payRate) : null
+      pay_rate: this.editingEmployee.payRate !== null && this.editingEmployee.payRate !== undefined ? Number(this.editingEmployee.payRate) : null,
+      skills: this.editingEmployee.skillIds
     };
     if (this.editingEmployee.email.trim()) {
       payload['email'] = this.editingEmployee.email.trim();
@@ -534,7 +566,8 @@ export class EmployeeDirectoryComponent implements OnInit {
       department: Number(this.newEmployee.departmentId),
       role: this.newEmployee.role,
       productivity_score: this.newEmployee.productivityScore !== null && this.newEmployee.productivityScore !== undefined ? Number(this.newEmployee.productivityScore) : null,
-      pay_rate: this.newEmployee.payRate !== null && this.newEmployee.payRate !== undefined ? Number(this.newEmployee.payRate) : null
+      pay_rate: this.newEmployee.payRate !== null && this.newEmployee.payRate !== undefined ? Number(this.newEmployee.payRate) : null,
+      skills: this.newEmployee.skillIds
     };
     if (this.newEmployee.email.trim()) {
       payload['email'] = this.newEmployee.email.trim();

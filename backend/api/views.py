@@ -789,7 +789,10 @@ class SkillViewSet(viewsets.ModelViewSet):
     serializer_class = SkillSerializer
 
     def get_queryset(self):
-        qs = Skill.objects.select_related('company')
+        qs = Skill.objects.select_related('company').annotate(
+            employees_count_val=Count('employees', distinct=True),
+            tasks_count_val=Count('tasks', distinct=True),
+        ).order_by('name', 'id')
         if 'company' in self.request.query_params:
             qs = qs.filter(company_id=int_param(self.request.query_params, 'company'))
         elif self.request.user.is_authenticated:
