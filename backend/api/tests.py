@@ -2497,6 +2497,58 @@ class PerDayCompanyHoursAndAvailabilityTests(APITestCase):
         self.assertEqual(task.skills.count(), 0)
 
 
+@FAST_HASHER
+class SeedDemoCommandTests(APITestCase):
+    def test_seed_demo_reset_preserves_superuser_is_idempotent_and_allows_login(self):
+        from django.core.management import call_command
+        from .models import JoinCode
+
+        admin_user = User.objects.create_superuser(
+            username='admin', email='admin@shiftwise.local', password='adminpass',
+            first_name='Site', last_name='Admin', date_of_birth=datetime.date(1985, 1, 1),
+        )
+        old_company = Company.objects.create(name='Old Scratch Co')
+        old_user = make_employee('old@example.com').user
+
+        call_command('seed_demo', '--reset')
+        # Running a second time without --reset must also remain clean and idempotent
+        call_command('seed_demo')
+
+        # Superuser preserved, old non-admin user & company removed
+        self.assertTrue(User.objects.filter(pk=admin_user.pk).exists())
+        self.assertFalse(User.objects.filter(pk=old_user.pk).exists())
+        self.assertFalse(Company.objects.filter(pk=old_company.pk).exists())
+
+        # Demo company, departments, skills, projects, tasks, codes, and shifts created
+        company = Company.objects.get(name='Northstar Retail & Logistics')
+        self.assertEqual(Department.objects.filter(company=company).count(), 3)
+        self.assertEqual(Skill.objects.filter(company=company).count(), 6)
+        self.assertEqual(Project.objects.filter(company=company).count(), 3)
+        self.assertEqual(Task.objects.filter(company=company).count(), 14)
+        self.assertGreaterEqual(EmployeeProfile.objects.filter(company=company, department__name='Operations').count(), 6)
+        self.assertGreaterEqual(Task.objects.filter(company=company, department__name='Operations').count(), 10)
+        self.assertGreater(Schedule.objects.filter(company=company).count(), 0)
+
+        emp_code = JoinCode.objects.get(company=company, role=EmployeeProfile.Role.EMPLOYEE, is_active=True)
+        mgr_code = JoinCode.objects.get(company=company, role=EmployeeProfile.Role.MANAGER, is_active=True)
+        self.assertRegex(emp_code.code, r'^[A-Z2-9]{4}-[A-Z2-9]{4}$')
+        self.assertRegex(mgr_code.code, r'^[A-Z2-9]{4}-[A-Z2-9]{4}$')
+
+        # Every seeded demo account can log in with the easy shared password
+        for email in [
+            'alice@demo.com', 'bob@demo.com', 'charlie@demo.com', 'diana@demo.com',
+            'evan@demo.com', 'fiona@demo.com', 'grace@demo.com', 'henry@demo.com',
+            'iris@demo.com', 'liam@demo.com', 'sam@demo.com', 'jordan@demo.com',
+        ]:
+            login_res = self.client.post(reverse('login_api'), {'email': email, 'password': 'demo123'}, format='json')
+            self.assertEqual(login_res.status_code, status.HTTP_200_OK, email)
+
+        # Sam (unjoined) can redeem the realistic employee invite code cleanly
+        self.client.force_authenticate(User.objects.get(email='sam@demo.com'))
+        join_res = self.client.post(reverse('join_company_api'), {'join_code': emp_code.code}, format='json')
+        self.assertEqual(join_res.status_code, status.HTTP_201_CREATED)
+
+
 
 
 
