@@ -128,6 +128,7 @@ jobs:
         run: |
           # Create environment file from template
           cp .env.example .env
+          sed -i 's/DISABLE_THROTTLING=False/DISABLE_THROTTLING=true/' .env
 
           # Linux runners use case-sensitive ext4 filesystems.
           # Ensure standard Dockerfile naming is recognized by build tools.
@@ -225,6 +226,37 @@ jobs:
         run: |
           echo "Executing Django test suite inside containerized environment..."
           podman-compose exec -T backend python manage.py test
+
+      - name: Seed demo data for E2E tests
+        run: |
+          podman-compose exec -T backend python manage.py seed_demo --reset
+
+      - name: Set up Node.js 22 for Playwright
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install Playwright & Chromium
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        working-directory: e2e
+        run: npx playwright test
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 7
 
       - name: Dump container logs on failure
         if: failure()
