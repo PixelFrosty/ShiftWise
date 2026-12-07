@@ -1142,7 +1142,7 @@ class ShiftGeneratorTests(APITestCase):
         self.department = Department.objects.create(company=self.company, name='Operations')
         self.employee = EmployeeProfile.objects.create(
             user=self.user, company=self.company, department=self.department,
-            role=EmployeeProfile.Role.EMPLOYEE, max_weekly_hours=40.0
+            role=EmployeeProfile.Role.MANAGER, max_weekly_hours=40.0
         )
 
         # Operating hours: Monday to Friday 09:00 - 17:00 (8h each), closed weekends
@@ -1682,6 +1682,11 @@ class SmartShiftAssignerApiTests(ScheduleApiBase):
     def setUp(self):
         super().setUp()
         self.emp2 = make_employee('assignee2@example.com', department=self.employee.department)
+        mgmt_dept = Department.objects.create(company=self.employee.company, name='Management')
+        self.manager = make_employee('assignmgr@example.com', department=mgmt_dept)
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save(update_fields=['role'])
+        self.client.force_authenticate(self.manager.user)
         # Operating hours
         CompanyHours.objects.create(
             company=self.employee.company,
@@ -1993,6 +1998,11 @@ class SchedulePublicationApiTests(ScheduleApiBase):
         super().setUp()
         self.week_start = datetime.date(2026, 11, 23)  # Monday
         self.emp2 = make_employee('pubemp2@example.com', department=self.employee.department)
+        mgmt_dept = Department.objects.create(company=self.employee.company, name='Management')
+        self.manager = make_employee('pubmgr@example.com', department=mgmt_dept)
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save(update_fields=['role'])
+        self.client.force_authenticate(self.manager.user)
 
     def test_shift_publication_default_draft(self):
         url = reverse('shift_publication_api')
@@ -2633,6 +2643,95 @@ class LeaveOrDeleteCompanyTests(APITestCase):
         self.assertFalse(EmployeeProfile.objects.filter(company_id=self.company.pk).exists())
         self.assertTrue(User.objects.filter(pk=self.ceo.user_id).exists())
         self.assertTrue(User.objects.filter(pk=self.emp.user_id).exists())
+
+
+class ScheduleSecurityTests(APITestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Secure Co')
+        self.dept = Department.objects.create(company=self.company, name='Operations')
+        self.employee = make_employee('sec_emp@example.com', department=self.dept)
+        self.manager = make_employee('sec_mgr@example.com', department=self.dept)
+        self.manager.role = EmployeeProfile.Role.MANAGER
+        self.manager.save(update_fields=['role'])
+
+        self.other_company = Company.objects.create(name='Other Co')
+        self.other_dept = Department.objects.create(company=self.other_company, name='Warehouse')
+        self.other_manager = make_employee('sec_othermgr@example.com', department=self.other_dept)
+        self.other_manager.role = EmployeeProfile.Role.MANAGER
+        self.other_manager.save(update_fields=['role'])
+
+        self.week_start = '2026-12-07'
+
+    def test_shift_and_schedule_management_endpoints_require_authentication(self):
+        checks = [
+            ('get', reverse('shift_publication_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('get', reverse('shift_review_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_publish_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_unpublish_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_auto_schedule_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-generate'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-assign'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-clear-assignments'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-clear-shifts'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+        ]
+        for method, url, payload in checks:
+            res = getattr(self.client, method)(url, payload, format='json')
+            self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED, f'{method} {url}')
+
+    def test_employee_cannot_mutate_or_review_schedules_but_can_read_publication(self):
+        self.client.force_authenticate(self.employee.user)
+
+        pub_res = self.client.get(reverse('shift_publication_api'), {
+            'department': self.dept.pk, 'week_start': self.week_start,
+        })
+        self.assertEqual(pub_res.status_code, status.HTTP_200_OK)
+
+        forbidden_checks = [
+            ('get', reverse('shift_review_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_publish_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_unpublish_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_auto_schedule_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-generate'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-assign'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-clear-assignments'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-clear-shifts'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+        ]
+        for method, url, payload in forbidden_checks:
+            res = getattr(self.client, method)(url, payload, format='json')
+            self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN, f'{method} {url}')
+
+    def test_cross_company_manager_is_forbidden(self):
+        self.client.force_authenticate(self.other_manager.user)
+
+        for method, url, payload in [
+            ('get', reverse('shift_publication_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('shift_publish_api'), {'department': self.dept.pk, 'week_start': self.week_start}),
+            ('post', reverse('schedule-generate'), {'company_id': self.company.pk, 'week_start': self.week_start}),
+        ]:
+            res = getattr(self.client, method)(url, payload, format='json')
+            self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN, f'{method} {url}')
+
+    def test_cors_allows_configured_origin_and_blocks_unknown_origin(self):
+        self.client.force_authenticate(self.manager.user)
+        url = reverse('shift_publication_api')
+
+        allowed_res = self.client.get(url, {'department': self.dept.pk}, HTTP_ORIGIN='http://localhost:4200')
+        self.assertEqual(allowed_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(allowed_res.headers.get('Access-Control-Allow-Origin'), 'http://localhost:4200')
+
+        blocked_res = self.client.get(url, {'department': self.dept.pk}, HTTP_ORIGIN='https://evil.example.com')
+        self.assertIsNone(blocked_res.headers.get('Access-Control-Allow-Origin'))
+
+    def test_allowed_hosts_blocks_unknown_host_header(self):
+        self.client.force_authenticate(self.manager.user)
+        url = reverse('shift_publication_api')
+
+        ok_res = self.client.get(url, {'department': self.dept.pk}, HTTP_HOST='127.0.0.1')
+        self.assertEqual(ok_res.status_code, status.HTTP_200_OK)
+
+        bad_res = self.client.get(url, {'department': self.dept.pk}, HTTP_HOST='evil.example.com')
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
 
 
 
