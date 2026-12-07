@@ -639,12 +639,16 @@ class ShiftGeneratorService:
                 f"Company '{self.company.name}' has no open hours during week {self.week_start} to {self.week_end}."
             )
 
-        # 1. Fetch active tasks for active projects (or tasks with no project)
-        tasks_qs = Task.objects.filter(company=self.company)
+        # 1. Fetch incomplete tasks for active projects (or tasks with no project)
+        tasks_qs = (
+            Task.objects.filter(company=self.company)
+            .exclude(status=Task.Status.DONE)
+            .filter(Q(project__isnull=True) | Q(project__is_active=True))
+        )
         if self.department:
             tasks_qs = tasks_qs.filter(department=self.department)
 
-        tasks = [t for t in tasks_qs.select_related("project", "department", "employee") if not t.project or t.project.is_active]
+        tasks = list(tasks_qs.select_related("project", "department", "employee"))
 
         # Partition tasks:
         # Phase 1: Fixed-window tasks (anchors)

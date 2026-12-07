@@ -1,12 +1,13 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject } from '@angular/core';
 import { Router } from '@angular/router';
-import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
-import { errorText, roleLabel } from '../../core/models';
+import { roleLabel } from '../../core/models';
+import { CompanyLeaveCardComponent } from '../shared/company-leave-card.component';
 
 @Component({
   selector: 'app-account',
   standalone: true,
+  imports: [CompanyLeaveCardComponent],
   template: `
     <div class="max-w-4xl mx-auto space-y-6">
       <!-- Page Header -->
@@ -97,51 +98,23 @@ import { errorText, roleLabel } from '../../core/models';
           </div>
         </div>
 
-        @if (m.profile; as p) {
-          <!-- Leave Company Card -->
-          <div class="bg-white rounded-xl border border-rose-200 shadow-sm p-6">
-            <h2 class="text-lg font-bold text-slate-900 mb-1">Leave company</h2>
-            @if (p.role === 'ceo') {
-              <p class="text-sm text-slate-500">The General Manager can't leave the company in this version.</p>
-              <button type="button" disabled class="mt-4 px-4 py-2 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 text-sm font-medium cursor-not-allowed">Leave company</button>
-            } @else {
-              <p class="text-sm text-slate-500">You'll lose access to this company's schedule. Your account stays, and you can join another company with a code.</p>
-              @if (error()) { <div class="mt-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-sm font-medium">{{ error() }}</div> }
-              @if (!confirming()) {
-                <button type="button" (click)="confirming.set(true)" class="mt-4 px-4 py-2 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 text-sm font-semibold transition cursor-pointer" data-testid="leave">Leave company</button>
-              } @else {
-                <div class="mt-4 p-3 rounded-lg bg-rose-50/60 border border-rose-200 flex flex-wrap gap-3 items-center">
-                  <span class="text-sm font-medium text-slate-800">Are you sure?</span>
-                  <button type="button" (click)="leave()" class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold shadow-sm transition cursor-pointer" data-testid="leave-confirm">Yes, leave</button>
-                  <button type="button" (click)="confirming.set(false)" class="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition cursor-pointer">Cancel</button>
-                </div>
-              }
-            }
-          </div>
+        @if (m.profile) {
+          <!-- Leave / Delete Company Card -->
+          <app-company-leave-card />
         }
       }
     </div>`
 })
 export class AccountComponent {
-  private api = inject(ApiService);
   private auth = inject(AuthService);
   private router = inject(Router);
 
   me = this.auth.me;
   roleText = computed(() => roleLabel(this.me()?.profile?.role));
   managed = computed(() => (this.me()?.profile?.managed_departments ?? []).map(d => d.name).join(', ') || 'No departments yet');
-  confirming = signal(false);
-  error = signal('');
 
   goJoin(event: Event): void {
     event.preventDefault();
     this.router.navigate(['/join-company']);
-  }
-
-  leave(): void {
-    this.api.leaveCompany().subscribe({
-      next: me => { this.auth.me.set(me); this.router.navigate(['/join-company']); },
-      error: err => { this.confirming.set(false); this.error.set(errorText(err)); }
-    });
   }
 }

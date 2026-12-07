@@ -46,15 +46,13 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
               Manage Skills
             </button>
           }
-          @if (!formOpen()) {
-            <button
-              type="button"
-              (click)="openCreateForm()"
-              class="inline-flex items-center px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold shadow-sm transition border-0 cursor-pointer"
-              data-testid="new-task-btn">
-              + New Task
-            </button>
-          }
+          <button
+            type="button"
+            (click)="openCreateForm()"
+            class="inline-flex items-center px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-sm font-semibold shadow-sm transition border-0 cursor-pointer"
+            data-testid="new-task-btn">
+            + New Task
+          </button>
         </div>
       </div>
 
@@ -64,21 +62,39 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
         </div>
       }
 
-      <!-- Create / Edit Task Card -->
+      <!-- Create / Edit Task Popup Modal -->
       @if (formOpen()) {
-        <form (ngSubmit)="saveTask()" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4" data-testid="task-form">
-          <div class="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h2 class="text-lg font-bold text-slate-900">{{ editingTaskId() ? 'Edit Task' : 'Create New Task' }}</h2>
-              <p class="text-xs text-slate-500">Assign work, set priority, due date, and required skills</p>
-            </div>
-            <button
-              type="button"
-              (click)="closeCreateForm()"
-              class="text-slate-400 hover:text-slate-600 text-xl font-bold bg-transparent border-0 cursor-pointer p-1 leading-none">
-              &times;
-            </button>
-          </div>
+        <div
+          class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          (click)="closeCreateForm()"
+          (keydown.escape)="closeCreateForm()">
+          <div
+            class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            (click)="$event.stopPropagation()"
+            role="dialog"
+            [attr.aria-label]="editingTaskId() ? 'Edit Task' : 'Create New Task'"
+            data-testid="task-modal">
+            <form (ngSubmit)="saveTask()" class="flex flex-col min-h-0 max-h-[90vh]" data-testid="task-form">
+              <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 shrink-0">
+                <div>
+                  <h2 class="text-lg font-bold text-slate-900">{{ editingTaskId() ? 'Edit Task' : 'Create New Task' }}</h2>
+                  <p class="text-xs text-slate-500">Assign work, set priority, due date, preferred schedule, and required skills</p>
+                </div>
+                <button
+                  type="button"
+                  (click)="closeCreateForm()"
+                  class="text-slate-400 hover:text-slate-600 text-xl font-bold bg-transparent border-0 cursor-pointer p-1 leading-none"
+                  aria-label="Close">
+                  &times;
+                </button>
+              </div>
+
+              <div class="p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
+              @if (modalError()) {
+                <div class="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-sm font-medium" data-testid="task-modal-error">
+                  {{ modalError() }}
+                </div>
+              }
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div class="sm:col-span-2 lg:col-span-2">
@@ -188,8 +204,9 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
               (selectedIdsChange)="newSkillIds = $event"
               (skillCreated)="onSkillCreated($event)" />
           }
+              </div>
 
-          <div class="flex justify-end gap-3 pt-3 border-t border-slate-100">
+          <div class="flex justify-end gap-3 px-6 py-4 border-t border-slate-100 bg-slate-50 shrink-0">
             <button
               type="button"
               (click)="closeCreateForm()"
@@ -197,15 +214,17 @@ const PRIORITY_BADGE_CLASSES: Record<TaskItem['priority'], string> = {
               class="px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium transition cursor-pointer">
               Cancel
             </button>
-            <button
-              type="submit"
-              [disabled]="isSaving() || !newName.trim()"
-              class="px-5 py-2 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white rounded-lg text-sm font-semibold shadow-sm transition cursor-pointer"
-              data-testid="save-task-btn">
-              {{ isSaving() ? 'Saving…' : (editingTaskId() ? 'Save Changes' : 'Create Task') }}
-            </button>
+              <button
+                type="submit"
+                [disabled]="isSaving() || !newName.trim()"
+                class="px-5 py-2 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white rounded-lg text-sm font-semibold shadow-sm transition cursor-pointer"
+                data-testid="save-task-btn">
+                {{ isSaving() ? 'Saving…' : (editingTaskId() ? 'Save Changes' : 'Create Task') }}
+              </button>
+            </div>
+          </form>
           </div>
-        </form>
+        </div>
       }
 
       <!-- Summary & Filter Bar -->
@@ -398,6 +417,7 @@ export class TasksComponent implements OnInit {
   skills = signal<Skill[]>([]);
   loaded = signal(false);
   error = signal('');
+  modalError = signal('');
   formOpen = signal(false);
   editingTaskId = signal<number | null>(null);
   manageSkillsOpen = signal(false);
@@ -522,7 +542,7 @@ export class TasksComponent implements OnInit {
   }
 
   openCreateForm(): void {
-    this.error.set('');
+    this.modalError.set('');
     this.editingTaskId.set(null);
     this.newName = '';
     this.newDescription = '';
@@ -539,7 +559,7 @@ export class TasksComponent implements OnInit {
   }
 
   openEditForm(task: TaskItem): void {
-    this.error.set('');
+    this.modalError.set('');
     this.editingTaskId.set(task.id);
     this.newName = task.name;
     this.newDescription = task.description || '';
@@ -556,19 +576,20 @@ export class TasksComponent implements OnInit {
   }
 
   closeCreateForm(): void {
+    if (this.isSaving()) { return; }
     this.formOpen.set(false);
     this.editingTaskId.set(null);
-    this.error.set('');
+    this.modalError.set('');
   }
 
   saveTask(): void {
     if (!this.newName.trim()) {
-      this.error.set('Please enter a task name.');
+      this.modalError.set('Please enter a task name.');
       return;
     }
 
     this.isSaving.set(true);
-    this.error.set('');
+    this.modalError.set('');
 
     const companyId = this.auth.me()?.profile?.company?.id;
     const empName = this.newEmployeeId ? (this.employeeNameMap().get(this.newEmployeeId) ?? null) : null;
@@ -610,7 +631,7 @@ export class TasksComponent implements OnInit {
       },
       error: err => {
         this.isSaving.set(false);
-        this.error.set(errorText(err));
+        this.modalError.set(errorText(err));
       }
     });
   }

@@ -85,6 +85,7 @@ export interface MyProfile {
   company: {
     id: number;
     name: string;
+    is_owner?: boolean;
     open_time: string;
     close_time: string;
     hours?: CompanyDayHours[];

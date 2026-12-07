@@ -1,9 +1,10 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import { ApiService, Department } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { CompanyDayHours, errorText, normalizeCompanyHours, roleLabel } from '../../core/models';
+import { CompanyLeaveCardComponent } from '../shared/company-leave-card.component';
 
 interface EditableDayRow {
   day_of_week: number;
@@ -16,7 +17,7 @@ interface EditableDayRow {
 @Component({
   selector: 'app-companies',
   standalone: true,
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, CompanyLeaveCardComponent],
   template: `
     <div class="max-w-4xl mx-auto py-6">
       <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
@@ -171,28 +172,8 @@ interface EditableDayRow {
           </div>
         </div>
 
-        <!-- Danger Zone (Leave company if not CEO) -->
-        @if (role() !== 'ceo') {
-          <div class="bg-white rounded-xl border border-rose-200 shadow-sm p-6">
-            <h3 class="text-lg font-bold text-slate-900 mb-1">Leave Company</h3>
-            <p class="text-sm text-slate-500 mb-4">You will forfeit access to {{ company.name }} schedules and assignments.</p>
-            @if (!confirmingLeave) {
-              <button type="button" (click)="confirmingLeave = true" class="px-4 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 text-sm font-semibold rounded-lg cursor-pointer">
-                Leave {{ company.name }}
-              </button>
-            } @else {
-              <div class="flex items-center gap-3">
-                <span class="text-sm font-medium text-slate-800">Are you sure?</span>
-                <button type="button" (click)="leaveCompany()" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold rounded-lg cursor-pointer">
-                  Yes, Leave Company
-                </button>
-                <button type="button" (click)="confirmingLeave = false" class="px-4 py-2 border border-slate-300 text-sm font-semibold rounded-lg cursor-pointer">
-                  Cancel
-                </button>
-              </div>
-            }
-          </div>
-        }
+        <!-- Danger Zone (Leave or Delete Company) -->
+        <app-company-leave-card />
       } @else {
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-8 text-center">
           <h2 class="text-xl font-bold text-slate-900 mb-2">No Active Company</h2>
@@ -207,7 +188,6 @@ interface EditableDayRow {
 export class CompaniesComponent {
   private api = inject(ApiService);
   private auth = inject(AuthService);
-  private router = inject(Router);
 
   me = this.auth.me;
   role = computed(() => this.me()?.profile?.role);
@@ -230,7 +210,6 @@ export class CompaniesComponent {
 
   dayRows: EditableDayRow[] = [];
   savingHours = false;
-  confirmingLeave = false;
   statusMessage = signal('');
   errorMessage = signal('');
 
@@ -319,19 +298,6 @@ export class CompaniesComponent {
       },
       error: err => {
         this.savingHours = false;
-        this.errorMessage.set(errorText(err));
-      }
-    });
-  }
-
-  leaveCompany(): void {
-    this.api.leaveCompany().subscribe({
-      next: me => {
-        this.auth.me.set(me);
-        this.router.navigate(['/join-company']);
-      },
-      error: err => {
-        this.confirmingLeave = false;
         this.errorMessage.set(errorText(err));
       }
     });

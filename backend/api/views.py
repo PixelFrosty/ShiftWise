@@ -871,9 +871,16 @@ def _build_me_payload(user):
     company_data = None
     if profile and profile.company:
         hours_payload = CompanyHours.serialize_company_hours(profile.company)
+        is_owner = (
+            profile.role == EmployeeProfile.Role.CEO
+            and not EmployeeProfile.objects.filter(
+                company=profile.company, role=EmployeeProfile.Role.CEO
+            ).exclude(pk=profile.pk).exists()
+        )
         company_data = {
             'id': profile.company.id,
             'name': profile.company.name,
+            'is_owner': is_owner,
             **hours_payload,
         }
 
@@ -1160,16 +1167,42 @@ def leave_company(request):
     profile = request.user.employee_profiles.select_related('company').first()
     if not profile:
         return Response(_build_me_payload(request.user), status=status.HTTP_200_OK)
-    if profile.role == EmployeeProfile.Role.CEO:
-        other_ceos = EmployeeProfile.objects.filter(
-            company=profile.company, role=EmployeeProfile.Role.CEO
+
+    company = profile.company
+    data = request.data or {}
+    typed_name = (data.get('company_name') or '').strip()
+    if typed_name != company.name.strip():
+        return Response(
+            {'company_name': [f'Please type "{company.name}" to confirm.']},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    is_owner = (
+        profile.role == EmployeeProfile.Role.CEO
+        and not EmployeeProfile.objects.filter(
+            company=company, role=EmployeeProfile.Role.CEO
         ).exclude(pk=profile.pk).exists()
-        if not other_ceos:
+    )
+
+    if is_owner:
+        password = data.get('password') or ''
+        if not password:
             return Response(
-                {'detail': "The General Manager can't leave the company in this version."},
+                {'password': ['Password is required to permanently delete the company.']},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-    profile.delete()
+        if not request.user.check_password(password):
+            return Response(
+                {'password': ['Incorrect password. Please try again.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        with transaction.atomic():
+            # EmployeeProfile.department uses PROTECT, so remove profiles before deleting company/departments.
+            EmployeeProfile.objects.filter(company=company).delete()
+            company.delete()
+    else:
+        profile.delete()
+
     return Response(_build_me_payload(request.user), status=status.HTTP_200_OK)
 
 

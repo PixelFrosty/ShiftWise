@@ -40,3 +40,354 @@ input[type="password"]::-ms-clear,
 input::-webkit-credentials-auto-fill-button {
   display: none !important;
 }
+
+/* Soft dark-gray theme preserving accent colors (#8AA4FF brand & semantic badges). */
+html.dark,
+html.dark body {
+  background-color: #181a1f;
+  color: #e2e8f0;
+}
+
+html.dark a:not([class*="text-"]) {
+  color: #cbd5e1;
+}
+html.dark a:not([class*="text-"]):hover {
+  color: #f8fafc;
+}
+
+/* Canvas & elevated gray surfaces */
+html.dark .bg-slate-50,
+html.dark .bg-gray-50 {
+  background-color: #181a1f !important;
+}
+
+html.dark .bg-white,
+html.dark header.bg-white,
+html.dark footer.bg-white {
+  background-color: #21242b !important;
+}
+
+html.dark .bg-white\/70 {
+  background-color: rgba(33, 36, 43, 0.85) !important;
+}
+
+html.dark .bg-slate-50\/40,
+html.dark .bg-slate-50\/50,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/90,
+html.dark .bg-gray-100 {
+  background-color: #282c34 !important;
+}
+
+html.dark .bg-slate-200,
+html.dark .bg-slate-200\/70,
+html.dark .bg-slate-200\/55,
+html.dark .bg-slate-200\/50,
+html.dark .bg-slate-200\/45 {
+  background-color: #242830 !important;
+}
+
+html.dark .bg-slate-300 {
+  background-color: #363c4a !important;
+}
+
+html.dark .hover\:bg-slate-400:hover {
+  background-color: #42495a !important;
+}
+
+html.dark .hover\:bg-brand-300:hover {
+  background-color: rgba(138, 164, 255, 0.38) !important;
+}
+
+/* Borders & dividers */
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-200\/90,
+html.dark .border-gray-200 {
+  border-color: #323743 !important;
+}
+
+html.dark .border-slate-300,
+html.dark .border-slate-300\/80,
+html.dark .border-gray-300 {
+  border-color: #404756 !important;
+}
+
+html.dark .border-slate-500,
+html.dark .border-slate-600,
+html.dark .border-slate-700 {
+  border-color: #64748b !important;
+}
+
+html.dark .outline-slate-900 {
+  outline-color: #f1f5f9 !important;
+}
+
+html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #323743 !important;
+}
+
+/* Text hierarchy */
+html.dark .text-slate-900,
+html.dark .text-gray-900 {
+  color: #f1f5f9 !important;
+}
+
+html.dark .text-slate-800,
+html.dark .text-gray-800 {
+  color: #e2e8f0 !important;
+}
+
+html.dark .text-slate-700,
+html.dark .text-gray-700 {
+  color: #cbd5e1 !important;
+}
+
+html.dark .text-slate-600,
+html.dark .text-gray-600 {
+  color: #aeb8c6 !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400,
+html.dark .text-gray-500,
+html.dark .text-gray-400 {
+  color: #94a3b8 !important;
+}
+
+/* Interactive hovers */
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-200:hover,
+html.dark .hover\:bg-gray-50:hover,
+html.dark .hover\:bg-gray-100:hover {
+  background-color: #2f3440 !important;
+}
+
+html.dark .hover\:text-slate-700:hover,
+html.dark .hover\:text-slate-800:hover,
+html.dark .hover\:text-slate-900:hover,
+html.dark .hover\:text-slate-600:hover {
+  color: #f8fafc !important;
+}
+
+html.dark .hover\:border-slate-300:hover {
+  border-color: #4b5568 !important;
+}
+
+/* Form controls */
+html.dark .form-input,
+html.dark .form-select,
+html.dark .form-textarea,
+html.dark input:not([type="checkbox"]):not([type="radio"]),
+html.dark select,
+html.dark textarea {
+  background-color: #282c34 !important;
+  border-color: #404756 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .form-input:focus,
+html.dark .form-select:focus,
+html.dark .form-textarea:focus,
+html.dark input:not([type="checkbox"]):not([type="radio"]):focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  background-color: #2c313b !important;
+  border-color: #8AA4FF !important;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #7c8799 !important;
+}
+
+html.dark input[type="checkbox"],
+html.dark input[type="radio"] {
+  accent-color: #8AA4FF;
+}
+
+/* Preserve Brand accents: Blue Regatta (#8AA4FF) + semi-preserved warm Cream/Yellow (#F5ECD1) */
+html.dark .bg-brand-50,
+html.dark .bg-brand-50\/40,
+html.dark .hover\:bg-brand-50:hover {
+  background-color: rgba(245, 236, 209, 0.14) !important;
+}
+
+html.dark .bg-brand-100,
+html.dark .hover\:bg-brand-100:hover {
+  background-color: #efe3bc !important;
+}
+
+html.dark .group:hover .group-hover\:bg-brand-600 {
+  background-color: #8AA4FF !important;
+}
+
+html.dark .bg-brand-200 {
+  background-color: rgba(138, 164, 255, 0.28) !important;
+}
+
+html.dark .border-brand-200 {
+  border-color: rgba(245, 236, 209, 0.36) !important;
+}
+
+html.dark .border-brand-300,
+html.dark .hover\:border-brand-300:hover {
+  border-color: rgba(245, 236, 209, 0.50) !important;
+}
+
+html.dark .text-brand-700,
+html.dark .hover\:text-brand-700:hover {
+  color: #9bb2ff !important;
+}
+
+html.dark .text-brand-800,
+html.dark .text-brand-900,
+html.dark .hover\:text-brand-800:hover {
+  color: #f5ecd1 !important;
+}
+
+/* Keep dark charcoal text crisp when sitting on warm cream .bg-brand-100 surfaces */
+html.dark .bg-brand-100.text-brand-800,
+html.dark .bg-brand-100.text-brand-900,
+html.dark .bg-brand-100 .text-brand-700,
+html.dark .bg-brand-100 .text-brand-800,
+html.dark .bg-brand-100 .text-brand-900,
+html.dark .bg-brand-100 .text-slate-600,
+html.dark .bg-brand-100 .text-slate-700 {
+  color: #292521 !important;
+}
+
+/* Preserve Rose / Red semantic accents */
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/50,
+html.dark .bg-rose-50\/60,
+html.dark .hover\:bg-rose-50:hover,
+html.dark .bg-red-50,
+html.dark .bg-red-50\/50 {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+}
+
+html.dark .bg-rose-100,
+html.dark .hover\:bg-rose-100\/70:hover {
+  background-color: rgba(244, 63, 94, 0.24) !important;
+}
+
+html.dark .border-rose-200,
+html.dark .border-rose-300,
+html.dark .border-red-300 {
+  border-color: rgba(244, 63, 94, 0.42) !important;
+}
+
+html.dark .text-rose-600,
+html.dark .text-rose-700,
+html.dark .text-rose-800,
+html.dark .text-rose-900,
+html.dark .text-red-700,
+html.dark .hover\:text-rose-600:hover,
+html.dark .hover\:text-rose-800:hover {
+  color: #fda4af !important;
+}
+
+/* Preserve Emerald semantic accents */
+html.dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+
+html.dark .bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.22) !important;
+}
+
+html.dark .border-emerald-200 {
+  border-color: rgba(16, 185, 129, 0.38) !important;
+}
+
+html.dark .text-emerald-600,
+html.dark .text-emerald-700,
+html.dark .text-emerald-800,
+html.dark .text-emerald-900 {
+  color: #6ee7b7 !important;
+}
+
+/* Preserve Amber / Orange / Yellow semantic accents */
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/70 {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+
+html.dark .bg-amber-100,
+html.dark .bg-amber-200,
+html.dark .bg-orange-100,
+html.dark .bg-yellow-100 {
+  background-color: rgba(245, 158, 11, 0.22) !important;
+}
+
+html.dark .border-amber-200,
+html.dark .border-amber-300,
+html.dark .border-orange-400,
+html.dark .border-yellow-300,
+html.dark .border-yellow-400 {
+  border-color: rgba(245, 158, 11, 0.44) !important;
+}
+
+html.dark .text-amber-600,
+html.dark .text-amber-700,
+html.dark .text-amber-800,
+html.dark .text-amber-900,
+html.dark .text-orange-700,
+html.dark .text-yellow-700,
+html.dark .text-yellow-800 {
+  color: #fcd34d !important;
+}
+
+/* Preserve Blue / Indigo / Purple semantic accents */
+html.dark .bg-blue-50 {
+  background-color: rgba(59, 130, 246, 0.14) !important;
+}
+
+html.dark .bg-blue-100 {
+  background-color: rgba(59, 130, 246, 0.22) !important;
+}
+
+html.dark .border-blue-200 {
+  border-color: rgba(59, 130, 246, 0.38) !important;
+}
+
+html.dark .text-blue-600,
+html.dark .text-blue-700,
+html.dark .text-blue-800,
+html.dark .text-blue-900 {
+  color: #93c5fd !important;
+}
+
+html.dark .bg-indigo-50 {
+  background-color: rgba(99, 102, 241, 0.16) !important;
+}
+
+html.dark .border-indigo-200 {
+  border-color: rgba(99, 102, 241, 0.40) !important;
+}
+
+html.dark .text-indigo-800 {
+  color: #c7d2fe !important;
+}
+
+html.dark .bg-purple-100 {
+  background-color: rgba(168, 85, 247, 0.22) !important;
+}
+
+html.dark .text-purple-800 {
+  color: #d8b4fe !important;
+}
+
+/* Keep solid white text readable on solid colored buttons/pills */
+html.dark .bg-brand-600.text-white,
+html.dark .bg-rose-600.text-white,
+html.dark .bg-emerald-600.text-white,
+html.dark .bg-amber-600.text-white,
+html.dark .bg-red-600.text-white,
+html.dark button.text-white {
+  color: #ffffff !important;
+}

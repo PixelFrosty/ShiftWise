@@ -850,8 +850,8 @@ export class ApiService {
   declineShiftRequest(id: number): Observable<ShiftRequest> { return this.http.post<ShiftRequest>(`${API_URL}/shift-requests/${id}/decline/`, {}); }
 
   // account & company management
-  leaveCompany(): Observable<Me> {
-    return this.http.post<Me>(`${API_URL}/me/leave/`, {});
+  leaveCompany(body: { company_name: string; password?: string }): Observable<Me> {
+    return this.http.post<Me>(`${API_URL}/me/leave/`, body);
   }
 
   joinCompany(join_code: string): Observable<Me> {
