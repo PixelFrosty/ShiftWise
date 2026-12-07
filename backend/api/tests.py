@@ -2549,6 +2549,65 @@ class SeedDemoCommandTests(APITestCase):
         self.assertEqual(join_res.status_code, status.HTTP_201_CREATED)
 
 
+@FAST_HASHER
+class LeaveOrDeleteCompanyTests(APITestCase):
+    def setUp(self):
+        self.ceo = make_employee('owner_leave@example.com', first='Own', last='Er')
+        self.ceo.role = EmployeeProfile.Role.CEO
+        self.ceo.save(update_fields=['role'])
+        self.ceo.user.set_password('secret123')
+        self.ceo.user.save()
+        self.company = self.ceo.company
+        self.emp = make_employee('staff_leave@example.com', department=self.ceo.department, first='Staff', last='Member')
+
+    def test_non_owner_leave_requires_exact_company_name_and_keeps_company(self):
+        self.client.force_authenticate(self.emp.user)
+        url = reverse('leave_company_api')
+
+        bad = self.client.post(url, {'company_name': 'Wrong Co'}, format='json')
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(EmployeeProfile.objects.filter(pk=self.emp.pk).exists())
+
+        ok = self.client.post(url, {'company_name': self.company.name}, format='json')
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        self.assertIsNone(ok.data['profile'])
+        self.assertFalse(EmployeeProfile.objects.filter(pk=self.emp.pk).exists())
+        self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
+        self.assertTrue(User.objects.filter(pk=self.emp.user_id).exists())
+
+    def test_owner_leave_deletes_company_after_name_and_password_verification(self):
+        Project.objects.create(company=self.company, department=self.ceo.department, name='Doomed Project')
+        Task.objects.create(company=self.company, department=self.ceo.department, name='Doomed Task')
+        Schedule.objects.create(
+            company=self.company, department=self.ceo.department, task_name='Doomed Shift',
+            shift_date=datetime.date(2026, 12, 7), start_time=datetime.time(9, 0), end_time=datetime.time(12, 0),
+            employee=self.emp,
+        )
+
+        self.client.force_authenticate(self.ceo.user)
+        url = reverse('leave_company_api')
+
+        # Wrong company name rejected
+        bad_name = self.client.post(url, {'company_name': 'Nope', 'password': 'secret123'}, format='json')
+        self.assertEqual(bad_name.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Missing or wrong password rejected
+        missing_pw = self.client.post(url, {'company_name': self.company.name}, format='json')
+        self.assertEqual(missing_pw.status_code, status.HTTP_400_BAD_REQUEST)
+        bad_pw = self.client.post(url, {'company_name': self.company.name, 'password': 'wrong'}, format='json')
+        self.assertEqual(bad_pw.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
+
+        # Correct name + password deletes company and all related company data while keeping user accounts
+        ok = self.client.post(url, {'company_name': self.company.name, 'password': 'secret123'}, format='json')
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        self.assertIsNone(ok.data['profile'])
+        self.assertFalse(Company.objects.filter(pk=self.company.pk).exists())
+        self.assertFalse(EmployeeProfile.objects.filter(company_id=self.company.pk).exists())
+        self.assertTrue(User.objects.filter(pk=self.ceo.user_id).exists())
+        self.assertTrue(User.objects.filter(pk=self.emp.user_id).exists())
+
+
 
 
 
