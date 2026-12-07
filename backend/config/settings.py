@@ -64,6 +64,13 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+_raw_disable_throttling = os.environ.get('DISABLE_THROTTLING', '').strip().lower()
+DISABLE_THROTTLING = (
+    _raw_disable_throttling in ('true', '1')
+    or 'test' in sys.argv
+    or (str(DEBUG).strip().lower() == 'true' and _raw_disable_throttling not in ('false', '0'))
+)
+
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework_simplejwt.authentication.JWTAuthentication',
@@ -71,11 +78,11 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
-    'DEFAULT_THROTTLE_CLASSES': [
+    'DEFAULT_THROTTLE_CLASSES': [] if DISABLE_THROTTLING else [
         'rest_framework.throttling.UserRateThrottle',
         'rest_framework.throttling.AnonRateThrottle',
     ],
-    'DEFAULT_THROTTLE_RATES': {
+    'DEFAULT_THROTTLE_RATES': {} if DISABLE_THROTTLING else {
         'user': '1000/day',
         'anon': '100/day',
     },
