@@ -1545,6 +1545,33 @@ class ShiftGeneratorTests(APITestCase):
         self.assertEqual(serializer.data['preferred_day'], 1)
         self.assertEqual(serializer.data['preferred_day_name'], 'Tuesday')
 
+    def test_excludes_done_tasks_and_inactive_project_tasks(self):
+        inactive_proj = Project.objects.create(company=self.company, name='Paused Project', is_active=False)
+        t_todo = Task.objects.create(
+            company=self.company, project=self.project, name='Todo Active Task',
+            status=Task.Status.TODO, required_people=1, duration_hours=2.0,
+        )
+        t_prog = Task.objects.create(
+            company=self.company, project=None, name='In Progress Standalone Task',
+            status=Task.Status.IN_PROGRESS, required_people=1, duration_hours=2.0,
+        )
+        t_done = Task.objects.create(
+            company=self.company, project=self.project, name='Finished Task',
+            status=Task.Status.DONE, required_people=1, duration_hours=2.0,
+        )
+        t_inactive = Task.objects.create(
+            company=self.company, project=inactive_proj, name='Inactive Project Task',
+            status=Task.Status.TODO, required_people=1, duration_hours=2.0,
+        )
+
+        res = ShiftGeneratorService(company=self.company, week_start=self.week_start).generate()
+        self.assertEqual(res['total_shifts_generated'], 2)
+        generated_task_ids = set(Schedule.objects.values_list('task_id', flat=True))
+        self.assertIn(t_todo.pk, generated_task_ids)
+        self.assertIn(t_prog.pk, generated_task_ids)
+        self.assertNotIn(t_done.pk, generated_task_ids)
+        self.assertNotIn(t_inactive.pk, generated_task_ids)
+
 
 class ScheduleMultipleEmployeesTests(ScheduleApiBase):
     def setUp(self):
