@@ -64,7 +64,12 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-DISABLE_THROTTLING = os.environ.get('DISABLE_THROTTLING', 'false').lower() in ('true', '1') or 'test' in sys.argv
+_raw_disable_throttling = os.environ.get('DISABLE_THROTTLING', '').strip().lower()
+DISABLE_THROTTLING = (
+    _raw_disable_throttling in ('true', '1')
+    or 'test' in sys.argv
+    or (str(DEBUG).strip().lower() == 'true' and _raw_disable_throttling not in ('false', '0'))
+)
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [

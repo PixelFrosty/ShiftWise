@@ -102,7 +102,7 @@ jobs:
   # ----------------------------------------------------------------------------
   podman-stack:
     name: Podman Container & Service Verification
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:
@@ -128,7 +128,6 @@ jobs:
         run: |
           # Create environment file from template
           cp .env.example .env
-          sed -i 's/DISABLE_THROTTLING=False/DISABLE_THROTTLING=true/' .env
 
           # Linux runners use case-sensitive ext4 filesystems.
           # Ensure standard Dockerfile naming is recognized by build tools.
