@@ -424,6 +424,7 @@ class ScheduleViewSet(viewsets.ModelViewSet):
         department = None
         if data.get('department_id'):
             department = Department.objects.get(pk=data['department_id'])
+        _require_schedule_staff(request.user, company_id=company.id, department_id=department.id if department else None)
 
         service = ShiftGeneratorService(
             company=company,
@@ -453,6 +454,7 @@ class ScheduleViewSet(viewsets.ModelViewSet):
         department = None
         if data.get('department_id'):
             department = Department.objects.get(pk=data['department_id'])
+        _require_schedule_staff(request.user, company_id=company.id, department_id=department.id if department else None)
 
         service = SmartShiftAssignerService(
             company=company,
@@ -487,10 +489,7 @@ class ScheduleViewSet(viewsets.ModelViewSet):
             prof = getattr(request.user, 'employee_profiles', None)
             if prof and prof.exists():
                 company_id = prof.first().company_id
-        if not company_id:
-            first_c = Company.objects.first()
-            if first_c:
-                company_id = first_c.id
+        _require_schedule_staff(request.user, company_id=company_id, department_id=dept_id)
 
         if not week_start_str:
             return Response({'error': 'week_start is required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -544,10 +543,7 @@ class ScheduleViewSet(viewsets.ModelViewSet):
             prof = getattr(request.user, 'employee_profiles', None)
             if prof and prof.exists():
                 company_id = prof.first().company_id
-        if not company_id:
-            first_c = Company.objects.first()
-            if first_c:
-                company_id = first_c.id
+        _require_schedule_staff(request.user, company_id=company_id, department_id=dept_id)
 
         if not week_start_str:
             return Response({'error': 'week_start is required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -863,6 +859,51 @@ def _staff_profile_for_company(user, company_id=None):
     if company_id is not None:
         qs = qs.filter(company_id=company_id)
     return qs.first()
+
+
+def _require_schedule_staff(user, company_id=None, department_id=None):
+    """Ensure the authenticated user is a CEO or manager for the target company."""
+    resolved_company_id = company_id
+    if resolved_company_id is None and department_id is not None:
+        dept = Department.objects.filter(pk=department_id).only('company_id').first()
+        if dept:
+            resolved_company_id = dept.company_id
+    prof = _staff_profile_for_company(user, company_id=resolved_company_id)
+    if not prof:
+        raise PermissionDenied('Only managers or the General Manager can manage schedules.')
+    return prof
+
+
+def _resolve_shift_scope(request, raw_data, require_staff=False):
+    """Resolve department, company, and normalized week_start for shift publication/review endpoints."""
+    week_start_raw = raw_data.get('week_start', '')
+    dept_id = raw_data.get('department') or raw_data.get('department_id')
+    company_id = raw_data.get('company_id')
+
+    dept = Department.objects.filter(pk=dept_id).first() if (dept_id and str(dept_id) != '0') else None
+    company = None
+    if dept:
+        company = dept.company
+    elif company_id:
+        company = Company.objects.filter(pk=company_id).first()
+    elif request.user and request.user.is_authenticated:
+        prof = getattr(request.user, 'employee_profiles', None)
+        if prof and prof.exists():
+            company = prof.first().company
+
+    if require_staff:
+        _require_schedule_staff(request.user, company_id=company.id if company else None)
+    elif company and not request.user.employee_profiles.filter(company=company).exists():
+        raise PermissionDenied('You do not belong to this company.')
+
+    parsed_date = parse_date(str(week_start_raw)) if week_start_raw else None
+    if not parsed_date:
+        today = timezone.localdate() if hasattr(timezone, 'localdate') else date.today()
+        parsed_date = today - timedelta(days=today.weekday())
+    else:
+        parsed_date = parsed_date - timedelta(days=parsed_date.weekday())
+
+    return dept, company, parsed_date
 
 
 def _build_me_payload(user):
@@ -1326,31 +1367,9 @@ def company_detail(request):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def shift_publication(request):
-    week_start_raw = request.query_params.get('week_start', '')
-    dept_id = request.query_params.get('department') or request.query_params.get('department_id')
-    company_id = request.query_params.get('company_id')
-
-    dept = Department.objects.filter(pk=dept_id).first() if (dept_id and str(dept_id) != '0') else None
-    company = None
-    if dept:
-        company = dept.company
-    elif company_id:
-        company = Company.objects.filter(pk=company_id).first()
-    elif request.user and request.user.is_authenticated:
-        prof = getattr(request.user, 'employee_profiles', None)
-        if prof and prof.exists():
-            company = prof.first().company
-    if not company:
-        company = Company.objects.first()
-
-    parsed_date = parse_date(str(week_start_raw)) if week_start_raw else None
-    if not parsed_date:
-        today = timezone.localdate() if hasattr(timezone, 'localdate') else date.today()
-        parsed_date = today - timedelta(days=today.weekday())
-    else:
-        parsed_date = parsed_date - timedelta(days=parsed_date.weekday())
+    dept, company, parsed_date = _resolve_shift_scope(request, request.query_params, require_staff=False)
 
     pub = None
     if company:
@@ -1376,31 +1395,9 @@ def shift_publication(request):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def shift_review(request):
-    week_start_raw = request.query_params.get('week_start', '')
-    dept_id = request.query_params.get('department') or request.query_params.get('department_id')
-    company_id = request.query_params.get('company_id')
-
-    dept = Department.objects.filter(pk=dept_id).first() if (dept_id and str(dept_id) != '0') else None
-    company = None
-    if dept:
-        company = dept.company
-    elif company_id:
-        company = Company.objects.filter(pk=company_id).first()
-    elif request.user and request.user.is_authenticated:
-        prof = getattr(request.user, 'employee_profiles', None)
-        if prof and prof.exists():
-            company = prof.first().company
-    if not company:
-        company = Company.objects.first()
-
-    parsed_date = parse_date(str(week_start_raw)) if week_start_raw else None
-    if not parsed_date:
-        today = timezone.localdate() if hasattr(timezone, 'localdate') else date.today()
-        parsed_date = today - timedelta(days=today.weekday())
-    else:
-        parsed_date = parsed_date - timedelta(days=parsed_date.weekday())
+    dept, company, parsed_date = _resolve_shift_scope(request, request.query_params, require_staff=True)
     week_end = parsed_date + timedelta(days=6)
 
     sched_qs = Schedule.objects.filter(shift_date__gte=parsed_date, shift_date__lte=week_end)
@@ -1516,35 +1513,12 @@ def shift_review(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def shift_publish(request):
-    data = request.data or {}
-    week_start_raw = data.get('week_start', '')
-    dept_id = data.get('department') or data.get('department_id')
-    company_id = data.get('company_id')
-
-    dept = Department.objects.filter(pk=dept_id).first() if (dept_id and str(dept_id) != '0') else None
-    company = None
-    if dept:
-        company = dept.company
-    elif company_id:
-        company = Company.objects.filter(pk=company_id).first()
-    elif request.user and request.user.is_authenticated:
-        prof = getattr(request.user, 'employee_profiles', None)
-        if prof and prof.exists():
-            company = prof.first().company
-    if not company:
-        company = Company.objects.first()
+    dept, company, parsed_date = _resolve_shift_scope(request, request.data or {}, require_staff=True)
 
     if not company:
         return Response({'error': 'No company found.'}, status=status.HTTP_400_BAD_REQUEST)
-
-    parsed_date = parse_date(str(week_start_raw)) if week_start_raw else None
-    if not parsed_date:
-        today = timezone.localdate() if hasattr(timezone, 'localdate') else date.today()
-        parsed_date = today - timedelta(days=today.weekday())
-    else:
-        parsed_date = parsed_date - timedelta(days=parsed_date.weekday())
 
     pub_user = request.user if request.user and request.user.is_authenticated else None
     now = timezone.now()
@@ -1579,35 +1553,12 @@ def shift_publish(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def shift_unpublish(request):
-    data = request.data or {}
-    week_start_raw = data.get('week_start', '')
-    dept_id = data.get('department') or data.get('department_id')
-    company_id = data.get('company_id')
-
-    dept = Department.objects.filter(pk=dept_id).first() if (dept_id and str(dept_id) != '0') else None
-    company = None
-    if dept:
-        company = dept.company
-    elif company_id:
-        company = Company.objects.filter(pk=company_id).first()
-    elif request.user and request.user.is_authenticated:
-        prof = getattr(request.user, 'employee_profiles', None)
-        if prof and prof.exists():
-            company = prof.first().company
-    if not company:
-        company = Company.objects.first()
+    dept, company, parsed_date = _resolve_shift_scope(request, request.data or {}, require_staff=True)
 
     if not company:
         return Response({'error': 'No company found.'}, status=status.HTTP_400_BAD_REQUEST)
-
-    parsed_date = parse_date(str(week_start_raw)) if week_start_raw else None
-    if not parsed_date:
-        today = timezone.localdate() if hasattr(timezone, 'localdate') else date.today()
-        parsed_date = today - timedelta(days=today.weekday())
-    else:
-        parsed_date = parsed_date - timedelta(days=parsed_date.weekday())
 
     pub, _ = SchedulePublication.objects.update_or_create(
         company=company,
@@ -1631,7 +1582,7 @@ def shift_unpublish(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def shift_auto_schedule(request):
     """
     POST /api/shifts/auto-schedule/
@@ -1651,6 +1602,7 @@ def shift_auto_schedule(request):
         department = None
         if valid_data.get('department_id'):
             department = Department.objects.get(pk=valid_data['department_id'])
+        _require_schedule_staff(request.user, company_id=company.id, department_id=department.id if department else None)
 
         service = SmartShiftAssignerService(
             company=company,

@@ -249,14 +249,17 @@ html.dark .hover\:text-brand-800:hover {
   color: #f5ecd1 !important;
 }
 
-/* Keep dark charcoal text crisp when sitting on warm cream .bg-brand-100 surfaces */
+/* Keep dark charcoal text crisp when sitting directly on warm cream .bg-brand-100 surfaces
+   (exclude elements with their own .bg-white surface, which becomes dark #21242b in dark mode) */
 html.dark .bg-brand-100.text-brand-800,
 html.dark .bg-brand-100.text-brand-900,
-html.dark .bg-brand-100 .text-brand-700,
-html.dark .bg-brand-100 .text-brand-800,
-html.dark .bg-brand-100 .text-brand-900,
-html.dark .bg-brand-100 .text-slate-600,
-html.dark .bg-brand-100 .text-slate-700 {
+html.dark .bg-brand-100 .text-brand-700:not(.bg-white),
+html.dark .bg-brand-100 .text-brand-800:not(.bg-white),
+html.dark .bg-brand-100 .text-brand-900:not(.bg-white),
+html.dark .bg-brand-100 .text-slate-400:not(.bg-white),
+html.dark .bg-brand-100 .text-slate-500:not(.bg-white),
+html.dark .bg-brand-100 .text-slate-600:not(.bg-white),
+html.dark .bg-brand-100 .text-slate-700:not(.bg-white) {
   color: #292521 !important;
 }
 
