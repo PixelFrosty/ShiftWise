@@ -941,8 +941,13 @@ export class WeeklyScheduleComponent implements OnDestroy {
 
   private fail(err: unknown): void { this.panelError = errorText(err); this.busy = false; }
 
-  private applyUpdated(updated: Shift): void {
-    this.shifts.update(list => list.map(s => s.id === updated.id ? updated : s));
+  private applyUpdated(updated: Shift, prevId?: number): void {
+    const matchId = prevId ?? updated.id;
+    this.shifts.update(list => list.map(s => s.id === matchId ? updated : s));
+    this.weekAll.update(list => list.map(s => s.id === matchId ? updated : s));
+    if (this.activeShiftId === matchId) {
+      this.activeShiftId = updated.id;
+    }
     this.busy = false;
   }
 
@@ -1210,7 +1215,7 @@ export class WeeklyScheduleComponent implements OnDestroy {
     const shift = this.activeShift;
     if (!shift || this.busy) { return; }
     this.busy = true;
-    this.api.setNote(shift.id, p.id, this.noteDraft.trim()).subscribe({
+    this.api.setNote(shift.id, p.id, this.noteDraft.trim(), shift).subscribe({
       next: u => { this.applyUpdated(u); this.noteEditId = null; this.panelError = ''; },
       error: err => this.fail(err)
     });
@@ -1220,7 +1225,11 @@ export class WeeklyScheduleComponent implements OnDestroy {
     const shift = this.activeShift;
     if (!shift || this.busy) { return; }
     this.busy = true;
-    this.api.unassign(shift.id, p.id).subscribe({ next: u => this.applyUpdated(u), error: err => this.fail(err) });
+    this.panelError = '';
+    this.api.unassign(shift.id, p.id, shift).subscribe({
+      next: u => { this.applyUpdated(u); this.toAdd = null; this.toAddList = []; },
+      error: err => this.fail(err)
+    });
   }
 
   startEdit(): void {
@@ -1234,9 +1243,41 @@ export class WeeklyScheduleComponent implements OnDestroy {
   saveEdit(allowOutside = false): void {
     const s = this.activeShift;
     if (!s || this.busy) { return; }
+    this.panelError = '';
+    const trimmedName = (this.edit.name || '').trim();
+    if (!trimmedName) {
+      this.panelError = 'Please enter a shift name.';
+      return;
+    }
+    const headcount = Math.floor(Number(this.edit.headcount));
+    if (!Number.isFinite(headcount) || headcount < 1 || headcount > 100) {
+      this.panelError = 'People needed must be between 1 and 100.';
+      return;
+    }
+    if (headcount < s.assignments.length) {
+      this.panelError = `Cannot reduce people needed below the ${s.assignments.length} assigned employee(s). Remove someone first.`;
+      return;
+    }
     this.busy = true;
-    this.api.updateShift(s.id, { ...this.edit, headcount: Number(this.edit.headcount), ...(allowOutside ? { allow_outside_hours: true } : {}) }).subscribe({
-      next: u => { this.applyUpdated(u); this.editing = false; this.panelError = ''; },
+    const prevId = s.id;
+    this.api.updateShift(
+      s.id,
+      {
+        ...this.edit,
+        name: trimmedName,
+        headcount,
+        schedule_ids: s.schedule_ids,
+        ...(allowOutside ? { allow_outside_hours: true } : {})
+      },
+      s
+    ).subscribe({
+      next: u => {
+        this.applyUpdated(u, prevId);
+        this.toAdd = null;
+        this.toAddList = [];
+        this.editing = false;
+        this.panelError = '';
+      },
       error: (err: HttpErrorResponse) => {
         if (err.status === 409 && err.error?.code === 'outside_hours') { this.busy = false; this.outsidePrompt = { text: err.error.detail, action: 'edit' }; }
         else { this.fail(err); }

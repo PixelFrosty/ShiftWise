@@ -541,8 +541,7 @@ export class ApiService {
       const start = (first.start_time || '09:00').slice(0, 5);
       const end = (first.end_time || '17:00').slice(0, 5);
       const task = first.task ? taskMap.get(first.task) : tasks.find(t => t.name === first.task_name);
-      const taskHeadcount = task?.required_people ?? first.task_required_people ?? 1;
-      const headcount = Math.max(taskHeadcount, rows.length);
+      const headcount = Math.max(1, rows.length);
 
       const assignedRows = rows.filter(r => r.employee !== null && r.employee !== undefined);
       const unassignedRows = rows.filter(r => r.employee === null || r.employee === undefined);
@@ -674,26 +673,67 @@ export class ApiService {
     );
   }
 
-  updateShift(id: number, body: Record<string, unknown>): Observable<Shift> {
-    const payload: Record<string, unknown> = {};
-    if (body['name']) { payload['task_name'] = body['name']; }
-    if (body['start_time']) { payload['start_time'] = body['start_time']; }
-    if (body['end_time']) { payload['end_time'] = body['end_time']; }
+  private replaceLatestShift(updated: Shift, prevId?: number): void {
+    const targetId = prevId ?? updated.id;
+    const idx = this.latestShifts.findIndex(x => x.id === targetId);
+    if (idx >= 0) {
+      this.latestShifts = this.latestShifts.map((x, i) => (i === idx ? updated : x));
+    } else {
+      this.latestShifts = [...this.latestShifts, updated];
+    }
+  }
 
-    return this.http.patch<ScheduleRecord>(`${API_URL}/schedules/${id}/`, payload).pipe(
-      map(res => {
-        const s = this.latestShifts.find(x => x.id === id);
-        if (s) {
-          const updated: Shift = {
-            ...s,
-            name: (res && res.task_name) || s.name,
-            start_time: (res && res.start_time?.slice(0, 5)) || s.start_time,
-            end_time: (res && res.end_time?.slice(0, 5)) || s.end_time,
-            headcount: Number(body['headcount'] ?? s.headcount)
+  updateShift(id: number, body: Record<string, unknown>, shift?: Shift | null): Observable<Shift> {
+    const current = shift || this.latestShifts.find(x => x.id === id);
+    const scheduleIds = Array.isArray(body['schedule_ids']) && (body['schedule_ids'] as number[]).length
+      ? (body['schedule_ids'] as number[])
+      : (current?.schedule_ids?.length ? current.schedule_ids : [id]);
+
+    const payload: Record<string, unknown> = {
+      schedule_id: id,
+      schedule_ids: scheduleIds
+    };
+    if (body['name'] !== undefined) { payload['task_name'] = body['name']; }
+    if (body['start_time'] !== undefined) { payload['start_time'] = body['start_time']; }
+    if (body['end_time'] !== undefined) { payload['end_time'] = body['end_time']; }
+    if (body['headcount'] !== undefined) { payload['headcount'] = Number(body['headcount']); }
+
+    return this.http.post<ScheduleRecord[]>(`${API_URL}/schedules/update-entry/`, payload).pipe(
+      map(records => {
+        const list = Array.isArray(records) ? records : [records];
+        const first = list[0];
+        const assignedRows = list.filter(r => r.employee !== null && r.employee !== undefined);
+        const unassignedRows = list.filter(r => r.employee === null || r.employee === undefined);
+        const headcount = list.length || Number(body['headcount'] ?? current?.headcount ?? 1);
+        const existingAssignments = new Map((current?.assignments || []).map(a => [a.id, a]));
+        const assignments: ShiftPerson[] = assignedRows.map(r => {
+          const prev = existingAssignments.get(r.id);
+          return {
+            id: r.id,
+            employee_id: r.employee!,
+            name: r.employee_name || prev?.name || `Employee #${r.employee}`,
+            is_roster: prev?.is_roster ?? false,
+            is_minor: prev?.is_minor ?? false,
+            note: r.notes ?? prev?.note ?? ''
           };
-          return updated;
-        }
-        return {} as Shift;
+        });
+        const updated: Shift = {
+          id: first?.id ?? id,
+          department: current?.department ?? { id: first?.department ?? 0, name: first?.department_name || 'General' },
+          name: first?.task_name || (body['name'] as string) || current?.name || 'Shift',
+          shift_date: first?.shift_date || current?.shift_date || '',
+          start_time: (first?.start_time?.slice(0, 5)) || current?.start_time || '09:00',
+          end_time: (first?.end_time?.slice(0, 5)) || current?.end_time || '17:00',
+          headcount,
+          outside_hours: !!body['allow_outside_hours'] || !!current?.outside_hours,
+          open_count: Math.max(0, headcount - assignments.length),
+          assignments,
+          task: first?.task ?? current?.task ?? null,
+          schedule_ids: list.map(r => r.id),
+          unassigned_schedule_ids: unassignedRows.map(r => r.id)
+        };
+        this.replaceLatestShift(updated, id);
+        return updated;
       })
     );
   }
@@ -754,11 +794,19 @@ export class ApiService {
             });
           }
         }
+        const existingIds = new Set(currentShift.schedule_ids || []);
+        for (const rec of records) {
+          existingIds.add(rec.id);
+        }
+        const assignedIds = new Set(updatedAssignments.map(a => a.id));
         const updatedShift: Shift = {
           ...currentShift,
           assignments: updatedAssignments,
-          open_count: Math.max(0, currentShift.headcount - updatedAssignments.length)
+          open_count: Math.max(0, currentShift.headcount - updatedAssignments.length),
+          schedule_ids: Array.from(existingIds),
+          unassigned_schedule_ids: Array.from(existingIds).filter(sid => !assignedIds.has(sid))
         };
+        this.replaceLatestShift(updatedShift);
         return updatedShift;
       })
     );
@@ -791,31 +839,35 @@ export class ApiService {
       department, date_from: dateFrom, date_to: dateTo, ...(confirmPending ? { confirm_pending: true } : {})
     });
   }
-  setNote(id: number, assignment: number, note: string): Observable<Shift> {
+  setNote(id: number, assignment: number, note: string, shift?: Shift | null): Observable<Shift> {
     return this.http.post<ScheduleRecord>(`${API_URL}/schedules/set-note/`, { schedule_id: assignment, note }).pipe(
       map(() => {
-        const s = this.latestShifts.find(x => x.id === id);
+        const s = this.latestShifts.find(x => x.id === id) || shift;
         if (s) {
           const updatedShift: Shift = {
             ...s,
             assignments: s.assignments.map(a => a.id === assignment ? { ...a, note } : a)
           };
+          this.replaceLatestShift(updatedShift);
           return updatedShift;
         }
         return {} as Shift;
       })
     );
   }
-  unassign(id: number, assignment: number): Observable<Shift> {
+  unassign(id: number, assignment: number, shift?: Shift | null): Observable<Shift> {
     return this.http.post<ScheduleRecord>(`${API_URL}/schedules/unassign/`, { schedule_id: assignment }).pipe(
       map(() => {
-        const s = this.latestShifts.find(x => x.id === id);
+        const s = this.latestShifts.find(x => x.id === id) || shift;
         if (s) {
+          const updatedAssignments = s.assignments.filter(a => a.id !== assignment && a.employee_id !== assignment);
           const updatedShift: Shift = {
             ...s,
-            assignments: s.assignments.filter(a => a.id !== assignment && a.employee_id !== assignment)
+            assignments: updatedAssignments,
+            open_count: Math.max(0, s.headcount - updatedAssignments.length),
+            unassigned_schedule_ids: Array.from(new Set([...(s.unassigned_schedule_ids || []), assignment]))
           };
-          updatedShift.open_count = Math.min(s.headcount, s.open_count + 1);
+          this.replaceLatestShift(updatedShift);
           return updatedShift;
         }
         return {} as Shift;
