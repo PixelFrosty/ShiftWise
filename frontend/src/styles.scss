@@ -73,8 +73,10 @@ html.dark .bg-white\/70 {
 
 html.dark .bg-slate-50\/40,
 html.dark .bg-slate-50\/50,
+html.dark .bg-slate-50\/60,
 html.dark .bg-slate-50\/70,
 html.dark .bg-slate-100,
+html.dark .bg-slate-100\/70,
 html.dark .bg-slate-100\/90,
 html.dark .bg-gray-100 {
   background-color: #282c34 !important;
@@ -86,6 +88,10 @@ html.dark .bg-slate-200\/55,
 html.dark .bg-slate-200\/50,
 html.dark .bg-slate-200\/45 {
   background-color: #242830 !important;
+}
+
+html.dark .group:hover .group-hover\:bg-slate-200\/60 {
+  background-color: #2f3440 !important;
 }
 
 html.dark .bg-slate-300 {
@@ -103,6 +109,7 @@ html.dark .hover\:bg-brand-300:hover {
 /* Borders & dividers */
 html.dark .border-slate-100,
 html.dark .border-slate-200,
+html.dark .border-slate-200\/80,
 html.dark .border-slate-200\/90,
 html.dark .border-gray-200 {
   border-color: #323743 !important;
@@ -212,6 +219,7 @@ html.dark input[type="radio"] {
 /* Preserve Brand accents: Blue Regatta (#8AA4FF) + semi-preserved warm Cream/Yellow (#F5ECD1) */
 html.dark .bg-brand-50,
 html.dark .bg-brand-50\/40,
+html.dark .bg-brand-50\/70,
 html.dark .hover\:bg-brand-50:hover {
   background-color: rgba(245, 236, 209, 0.14) !important;
 }
@@ -305,8 +313,9 @@ html.dark .bg-emerald-50 {
   background-color: rgba(16, 185, 129, 0.14) !important;
 }
 
-html.dark .bg-emerald-100 {
-  background-color: rgba(16, 185, 129, 0.22) !important;
+html.dark .bg-emerald-100,
+html.dark .bg-emerald-200 {
+  background-color: rgba(16, 185, 129, 0.24) !important;
 }
 
 html.dark .border-emerald-200 {
