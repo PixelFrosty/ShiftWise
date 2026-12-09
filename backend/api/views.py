@@ -311,11 +311,19 @@ class ScheduleViewSet(viewsets.ModelViewSet):
         else:
             existing_qs = existing_qs.filter(task_name=task_name)
 
-        if task:
+        req_headcount = int(request.data.get('headcount') or 0)
+        if existing_qs.exists():
+            # Existing slots define the shift's current headcount (including manual edits).
+            if task and not req_headcount:
+                headcount = max(task.required_people, existing_qs.count())
+            elif not task:
+                headcount = max(existing_qs.count(), req_headcount, 1)
+            else:
+                headcount = existing_qs.count()
+        elif task:
             headcount = task.required_people
         else:
-            # No task: use the headcount sent, or the number of slots that already exist for this shift.
-            headcount = max(int(request.data.get('headcount') or 0), existing_qs.count(), 1)
+            headcount = max(req_headcount, 1)
 
         already_assigned = existing_qs.filter(employee__isnull=False).count()
         if already_assigned + len(employees) > headcount:
@@ -343,6 +351,7 @@ class ScheduleViewSet(viewsets.ModelViewSet):
             emp_profiles.append(profile)
 
         updated_schedules = []
+        template_slot = existing_qs.first()
         with transaction.atomic():
             unassigned_slots = list(existing_qs.filter(employee__isnull=True))
             for profile in emp_profiles:
@@ -355,6 +364,8 @@ class ScheduleViewSet(viewsets.ModelViewSet):
                     updated_schedules.append(slot)
                 else:
                     s = Schedule.objects.create(
+                        company=template_slot.company if template_slot else profile.company,
+                        department=template_slot.department if template_slot else profile.department,
                         task=task,
                         task_name=task_name,
                         employee=profile,
@@ -367,6 +378,140 @@ class ScheduleViewSet(viewsets.ModelViewSet):
                     updated_schedules.append(s)
 
         return Response(ScheduleSerializer(updated_schedules, many=True).data, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='update-entry')
+    def update_entry(self, request):
+        raw_ids = request.data.get('schedule_ids')
+        if isinstance(raw_ids, list) and raw_ids:
+            schedule_ids = raw_ids
+        elif request.data.get('schedule_id') is not None:
+            schedule_ids = [request.data.get('schedule_id')]
+        else:
+            return Response(
+                {'detail': 'schedule_ids or schedule_id is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        rows = list(
+            Schedule.objects.filter(pk__in=schedule_ids)
+            .exclude(status=Schedule.Status.CANCELLED)
+            .select_related('employee__user', 'employee__department', 'company', 'department', 'task')
+            .order_by('id')
+        )
+        if not rows:
+            return Response({'detail': 'Schedule does not exist.'}, status=status.HTTP_404_NOT_FOUND)
+
+        template = rows[0]
+
+        if 'task_name' in request.data or 'name' in request.data:
+            raw_name = request.data.get('task_name') if 'task_name' in request.data else request.data.get('name')
+            task_name = str(raw_name or '').strip()
+            if not task_name:
+                return Response({'task_name': ['task_name cannot be blank.']}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            task_name = template.task_name
+
+        start_val = request.data.get('start_time')
+        if start_val is not None:
+            start_time = parse_time(str(start_val)) if isinstance(start_val, str) else start_val
+            if not start_time:
+                return Response({'start_time': ['Invalid start_time format.']}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            start_time = template.start_time
+
+        end_val = request.data.get('end_time')
+        if end_val is not None:
+            end_time = parse_time(str(end_val)) if isinstance(end_val, str) else end_val
+            if not end_time:
+                return Response({'end_time': ['Invalid end_time format.']}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            end_time = template.end_time
+
+        if end_time <= start_time:
+            return Response(
+                {'end_time': ['end_time must be after start_time (overnight shifts are not supported).']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if 'headcount' in request.data and request.data.get('headcount') is not None:
+            try:
+                headcount = int(request.data.get('headcount'))
+            except (TypeError, ValueError):
+                return Response({'headcount': ['headcount must be a whole number.']}, status=status.HTTP_400_BAD_REQUEST)
+            if headcount < 1:
+                return Response({'headcount': ['headcount must be at least 1.']}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            headcount = len(rows)
+
+        assigned_rows = [r for r in rows if r.employee_id is not None]
+        unassigned_rows = [r for r in rows if r.employee_id is None]
+
+        if headcount < len(assigned_rows):
+            return Response(
+                {'headcount': [f'Cannot reduce headcount to {headcount}: {len(assigned_rows)} employee(s) are already assigned.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        for r in assigned_rows:
+            clash = (
+                Schedule.objects.filter(
+                    employee__user=r.employee.user,
+                    shift_date=r.shift_date,
+                    start_time__lt=end_time,
+                    end_time__gt=start_time,
+                )
+                .exclude(status=Schedule.Status.CANCELLED)
+                .exclude(pk=r.pk)
+                .first()
+            )
+            if clash:
+                return Response(
+                    {'non_field_errors': [
+                        f'Overlaps existing schedule #{clash.pk} for this employee '
+                        f'({clash.start_time:%H:%M}-{clash.end_time:%H:%M} on {clash.shift_date}).'
+                    ]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        fallback_company = template.company or next((r.employee.company for r in assigned_rows if r.employee and r.employee.company_id), None)
+        fallback_dept = template.department or next((r.employee.department for r in assigned_rows if r.employee and r.employee.department_id), None)
+
+        with transaction.atomic():
+            kept_rows = list(rows)
+            if headcount < len(rows):
+                to_remove_count = len(rows) - headcount
+                remove_rows = unassigned_rows[-to_remove_count:]
+                remove_ids = {r.pk for r in remove_rows}
+                Schedule.objects.filter(pk__in=remove_ids).delete()
+                kept_rows = [r for r in rows if r.pk not in remove_ids]
+
+            for r in kept_rows:
+                r.task_name = task_name
+                r.start_time = start_time
+                r.end_time = end_time
+                if not r.company_id and fallback_company:
+                    r.company = fallback_company
+                if not r.department_id and fallback_dept:
+                    r.department = fallback_dept
+                r.save(update_fields=['company', 'department', 'task_name', 'start_time', 'end_time', 'modified_at'])
+
+            extra_slots = headcount - len(kept_rows)
+            for _ in range(extra_slots):
+                new_slot = Schedule.objects.create(
+                    company=fallback_company,
+                    department=fallback_dept,
+                    task=template.task,
+                    task_name=task_name,
+                    employee=None,
+                    shift_date=template.shift_date,
+                    start_time=start_time,
+                    end_time=end_time,
+                    status=template.status,
+                    notes='',
+                )
+                kept_rows.append(new_slot)
+
+        return Response(ScheduleSerializer(kept_rows, many=True).data, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='delete-entry')
     def delete_entry(self, request):
@@ -394,6 +539,10 @@ class ScheduleViewSet(viewsets.ModelViewSet):
         if not schedule_id:
             return Response({'detail': 'schedule_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
         schedule = get_object_or_404(Schedule, pk=schedule_id)
+        if not schedule.department_id and schedule.employee and schedule.employee.department_id:
+            schedule.department = schedule.employee.department
+        if not schedule.company_id and schedule.employee and schedule.employee.company_id:
+            schedule.company = schedule.employee.company
         schedule.employee = None
         schedule.save()
         return Response(ScheduleSerializer(schedule).data, status=status.HTTP_200_OK)

@@ -1128,9 +1128,9 @@
                 <button type="button" (click)="empDir.openAddModal()" class="h-9 px-3 rounded-md text-sm border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium cursor-pointer" title="Create and add a new employee" data-testid="new-employee-btn">+ New Employee</button>
               </div>
 
-              @if (addable.length > 1 && s.open_count > 1) {
+              @if (addable.length > 0) {
                 <div class="pt-1">
-                  <div class="text-xs text-slate-600 font-medium mb-1">Or select multiple employees (max {{ s.open_count }}):</div>
+                  <div class="text-xs text-slate-600 font-medium mb-1">Or select {{ s.open_count > 1 ? 'multiple employees' : 'from checklist' }} (max {{ s.open_count }}):</div>
                   <div class="max-h-28 overflow-y-auto border border-slate-200 rounded-lg p-2 space-y-1 bg-white">
                     @for (p of addable; track p.id) {
                       <label class="flex items-center justify-between gap-2 text-xs py-1 px-1.5 rounded cursor-pointer" [class.bg-rose-50]="hasTimeOff(p.id, s.shift_date)" [class.hover:bg-slate-50]="!hasTimeOff(p.id, s.shift_date)">
